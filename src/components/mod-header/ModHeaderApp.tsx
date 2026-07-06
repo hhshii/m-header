@@ -1,0 +1,655 @@
+import {
+  ArrowDownAZ,
+  ExternalLink,
+  Filter,
+  GripVertical,
+  ListPlus,
+  Plus,
+  Redo2,
+  Trash2,
+  Undo2,
+} from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Checkbox } from '@/components/ui/checkbox';
+import { Input } from '@/components/ui/input';
+import { Select } from '@/components/ui/select';
+import { Switch } from '@/components/ui/switch';
+import { getCurrentHostRegex } from '@/lib/current-host';
+import { compileDynamicRules, countEnabledHeaders } from '@/lib/dnr';
+import { createId } from '@/lib/ids';
+import { DEFAULT_STATE } from '@/lib/sample-state';
+import { loadHeaderState, saveHeaderState } from '@/lib/storage';
+import type {
+  HeaderGroup,
+  HeaderOperation,
+  HeaderState,
+  RequestHeaderEntry,
+  UrlFilter,
+} from '@/lib/types';
+import { cn } from '@/lib/utils';
+
+type Surface = 'popup' | 'options';
+
+type Props = {
+  surface: Surface;
+};
+
+export function ModHeaderApp({ surface }: Props) {
+  const [state, setState] = useState<HeaderState>(DEFAULT_STATE);
+  const [loaded, setLoaded] = useState(false);
+  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const [lastRuleCount, setLastRuleCount] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+    loadHeaderState().then((nextState) => {
+      if (!active) return;
+      setState(nextState);
+      setLoaded(true);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!loaded) return;
+
+    setSaveState('saving');
+    const handle = window.setTimeout(() => {
+      saveHeaderState(state)
+        .then((result) => {
+          setSaveState(result.ok ? 'saved' : 'error');
+          setLastRuleCount(result.ok ? result.ruleCount : compileDynamicRules(state).length);
+        })
+        .catch(() => {
+          setSaveState('error');
+          setLastRuleCount(compileDynamicRules(state).length);
+        });
+    }, 300);
+
+    return () => window.clearTimeout(handle);
+  }, [loaded, state]);
+
+  const activeGroup = useMemo(() => {
+    return state.groups.find((group) => group.id === state.activeGroupId) || state.groups[0];
+  }, [state]);
+  const activeGroupNumber = Math.max(
+    1,
+    state.groups.findIndex((group) => group.id === activeGroup?.id) + 1,
+  );
+
+  const localRuleCount = useMemo(() => compileDynamicRules(state).length, [state]);
+  const enabledHeaderCount = useMemo(() => countEnabledHeaders(state), [state]);
+
+  function updateActiveGroup(updater: (group: HeaderGroup) => HeaderGroup) {
+    updateGroup(activeGroup.id, updater);
+  }
+
+  function updateGroup(groupId: string, updater: (group: HeaderGroup) => HeaderGroup) {
+    setState((current) => ({
+      ...current,
+      groups: current.groups.map((group) => (group.id === groupId ? updater(group) : group)),
+    }));
+  }
+
+  function addGroup() {
+    const nextGroup: HeaderGroup = {
+      id: createId('profile'),
+      name: `Profile ${state.groups.length + 1}`,
+      enabled: true,
+      headers: [],
+      filters: [],
+    };
+    setState((current) => ({
+      activeGroupId: nextGroup.id,
+      groups: [...current.groups, nextGroup],
+    }));
+  }
+
+  function removeActiveGroup() {
+    if (state.groups.length === 1) return;
+    setState((current) => {
+      const groups = current.groups.filter((group) => group.id !== activeGroup.id);
+      return {
+        activeGroupId: groups[0].id,
+        groups,
+      };
+    });
+  }
+
+  function duplicateActiveGroup() {
+    const copy: HeaderGroup = {
+      ...activeGroup,
+      id: createId('profile'),
+      name: `${activeGroup.name} Copy`,
+      headers: activeGroup.headers.map((header) => ({ ...header, id: createId('header') })),
+      filters: activeGroup.filters.map((filter) => ({ ...filter, id: createId('filter') })),
+    };
+    setState((current) => ({
+      activeGroupId: copy.id,
+      groups: [...current.groups, copy],
+    }));
+  }
+
+  if (!activeGroup) {
+    return null;
+  }
+
+  return (
+    <main
+      className={cn(
+        'flex bg-background text-foreground',
+        surface === 'options'
+          ? 'options-surface min-h-screen justify-center p-6'
+          : 'h-[640px] w-[540px]',
+      )}
+    >
+      <div
+        className={cn(
+          'flex overflow-hidden border border-border bg-background shadow-sm',
+          surface === 'options' ? 'h-[760px] w-full max-w-5xl' : 'h-full w-full border-0',
+        )}
+      >
+        <ProfileRail
+          groups={state.groups}
+          activeGroupId={state.activeGroupId}
+          onSelect={(groupId) => setState((current) => ({ ...current, activeGroupId: groupId }))}
+          onAdd={addGroup}
+        />
+        <section className="flex min-w-0 flex-1 flex-col">
+          <HeaderBar
+            group={activeGroup}
+            groupNumber={activeGroupNumber}
+            status={saveState}
+            ruleCount={lastRuleCount || localRuleCount}
+            onChangeName={(name) => updateActiveGroup((group) => ({ ...group, name }))}
+            onToggle={(enabled) => updateActiveGroup((group) => ({ ...group, enabled }))}
+            onAddGroup={addGroup}
+            onDuplicate={duplicateActiveGroup}
+            onRemove={removeActiveGroup}
+            removeDisabled={state.groups.length === 1}
+          />
+
+          <div className="min-h-0 flex-1 overflow-auto">
+            <RuleSection
+              title="Request headers"
+              checked={activeGroup.enabled}
+              badge={`${enabledHeaderCount} active`}
+              onToggle={(enabled) => updateActiveGroup((group) => ({ ...group, enabled }))}
+              onAdd={() => {
+                updateActiveGroup((group) => ({
+                  ...group,
+                  headers: [...group.headers, createHeader()],
+                }));
+              }}
+              onClear={() => updateActiveGroup((group) => ({ ...group, headers: [] }))}
+            >
+              <HeaderTable
+                headers={activeGroup.headers}
+                onChange={(headers) => updateActiveGroup((group) => ({ ...group, headers }))}
+              />
+            </RuleSection>
+
+            <RuleSection
+              title="URL filters"
+              checked={activeGroup.filters.some((filter) => filter.enabled)}
+              badge={
+                activeGroup.filters.some((filter) => filter.enabled) ? 'limited' : 'all requests'
+              }
+              onToggle={(enabled) => {
+                updateActiveGroup((group) => ({
+                  ...group,
+                  filters: group.filters.map((filter) => ({ ...filter, enabled })),
+                }));
+              }}
+              onAdd={() => {
+                void addCurrentHostFilter((filter) => {
+                  updateActiveGroup((group) => ({
+                    ...group,
+                    filters: [...group.filters, filter],
+                  }));
+                });
+              }}
+              onClear={() => updateActiveGroup((group) => ({ ...group, filters: [] }))}
+            >
+              <FilterTable
+                filters={activeGroup.filters}
+                onChange={(filters) => updateActiveGroup((group) => ({ ...group, filters }))}
+              />
+            </RuleSection>
+
+            <ApplyNotice ruleCount={localRuleCount} />
+          </div>
+        </section>
+      </div>
+    </main>
+  );
+}
+
+type ProfileRailProps = {
+  groups: HeaderGroup[];
+  activeGroupId: string;
+  onSelect: (groupId: string) => void;
+  onAdd: () => void;
+};
+
+function ProfileRail({ groups, activeGroupId, onSelect, onAdd }: ProfileRailProps) {
+  return (
+    <aside className="flex w-[70px] shrink-0 flex-col border-r border-border bg-background max-[480px]:w-14">
+      <button
+        aria-label="Add profile"
+        className="flex h-11 items-center justify-center border-b border-border text-header-blue transition-colors hover:bg-accent"
+        type="button"
+        onClick={onAdd}
+      >
+        <Plus aria-hidden="true" className="size-5" />
+      </button>
+      <div className="flex flex-col gap-2 p-2">
+        {groups.map((group, index) => (
+          <button
+            key={group.id}
+            className={cn(
+              'relative flex h-11 flex-col items-center justify-center gap-0.5 rounded-sm border text-xs transition-colors',
+              group.id === activeGroupId
+                ? 'border-primary bg-primary text-primary-foreground'
+                : 'border-border bg-muted text-muted-foreground hover:bg-accent hover:text-accent-foreground',
+            )}
+            type="button"
+            onClick={() => onSelect(group.id)}
+          >
+            <span className="text-lg font-semibold leading-none">{index + 1}</span>
+            <span className="max-w-[50px] truncate text-[10px] leading-none">
+              {group.enabled ? 'on' : 'off'}
+            </span>
+          </button>
+        ))}
+      </div>
+    </aside>
+  );
+}
+
+type HeaderBarProps = {
+  group: HeaderGroup;
+  groupNumber: number;
+  status: 'idle' | 'saving' | 'saved' | 'error';
+  ruleCount: number;
+  removeDisabled: boolean;
+  onChangeName: (name: string) => void;
+  onToggle: (enabled: boolean) => void;
+  onAddGroup: () => void;
+  onDuplicate: () => void;
+  onRemove: () => void;
+};
+
+function HeaderBar({
+  group,
+  groupNumber,
+  status,
+  ruleCount,
+  removeDisabled,
+  onChangeName,
+  onToggle,
+  onAddGroup,
+  onDuplicate,
+  onRemove,
+}: HeaderBarProps) {
+  return (
+    <header className="flex h-14 shrink-0 items-center gap-2 bg-header-green px-3 text-white">
+      <span className="flex size-8 shrink-0 items-center justify-center rounded-full border-2 border-white text-lg font-semibold">
+        {groupNumber}
+      </span>
+      <Input
+        aria-label="Profile name"
+        className="h-10 min-w-0 flex-1 border-white/35 px-0 text-xl font-medium text-white placeholder:text-white/70 focus:border-white"
+        value={group.name}
+        onChange={(event) => onChangeName(event.target.value)}
+      />
+      <div className="flex items-center gap-1">
+        <Badge className="bg-white/18 text-white">{statusLabel(status, ruleCount)}</Badge>
+        <Switch
+          aria-label="Enable group"
+          checked={group.enabled}
+          onChange={(event) => onToggle(event.target.checked)}
+        />
+        <Button
+          aria-label="Undo"
+          size="icon"
+          variant="ghost"
+          className="text-white hover:bg-white/15 hover:text-white max-[480px]:hidden"
+        >
+          <Undo2 aria-hidden="true" data-icon="inline-start" />
+        </Button>
+        <Button
+          data-testid="header-add-group"
+          aria-label="Add group"
+          size="icon"
+          variant="ghost"
+          className="text-white hover:bg-white/15 hover:text-white"
+          onClick={onAddGroup}
+        >
+          <Plus aria-hidden="true" data-icon="inline-start" />
+        </Button>
+        <Button
+          aria-label="Duplicate group"
+          size="icon"
+          variant="ghost"
+          className="text-white hover:bg-white/15 hover:text-white max-[480px]:hidden"
+          onClick={onDuplicate}
+        >
+          <Redo2 aria-hidden="true" data-icon="inline-start" />
+        </Button>
+        <Button
+          aria-label="Delete group"
+          size="icon"
+          variant="ghost"
+          className="text-white hover:bg-white/15 hover:text-white max-[480px]:hidden"
+          disabled={removeDisabled}
+          onClick={onRemove}
+        >
+          <Trash2 aria-hidden="true" data-icon="inline-start" />
+        </Button>
+      </div>
+    </header>
+  );
+}
+
+type RuleSectionProps = {
+  title: string;
+  checked: boolean;
+  badge: string;
+  children: React.ReactNode;
+  onToggle: (checked: boolean) => void;
+  onAdd: () => void;
+  onClear: () => void;
+};
+
+function RuleSection({
+  title,
+  checked,
+  badge,
+  children,
+  onToggle,
+  onAdd,
+  onClear,
+}: RuleSectionProps) {
+  const compactBadge = badge.endsWith(' active')
+    ? badge.split(' ')[0]
+    : badge === 'all requests'
+      ? 'all'
+      : badge;
+
+  return (
+    <section className="border-b border-border">
+      <div className="flex h-11 items-center gap-1.5 px-3 max-[480px]:h-auto max-[480px]:min-h-11 max-[480px]:flex-wrap max-[480px]:py-2">
+        <Checkbox
+          aria-label={`Enable ${title}`}
+          checked={checked}
+          onChange={(event) => onToggle(event.target.checked)}
+        />
+        <h2 className="min-w-0 flex-1 truncate whitespace-nowrap text-sm font-bold italic max-[480px]:basis-[calc(100%-5rem)]">
+          {title}
+        </h2>
+        <Badge className="h-5 shrink-0 px-1.5 text-[11px]">{compactBadge}</Badge>
+        <Button
+          data-testid={`add-${title.toLowerCase().replaceAll(' ', '-')}`}
+          aria-label={`Add ${title}`}
+          type="button"
+          variant="toolbar"
+          size="icon"
+          className="size-7"
+          onClick={onAdd}
+        >
+          <Plus aria-hidden="true" data-icon="inline-start" />
+        </Button>
+        <Button
+          aria-label={`Sort ${title}`}
+          type="button"
+          variant="toolbar"
+          size="icon"
+          className="size-7"
+        >
+          <ArrowDownAZ aria-hidden="true" data-icon="inline-start" />
+        </Button>
+        <Button
+          data-testid={`clear-${title.toLowerCase().replaceAll(' ', '-')}`}
+          aria-label={`Clear ${title}`}
+          type="button"
+          variant="toolbar"
+          size="icon"
+          className="size-7 text-destructive"
+          onClick={onClear}
+        >
+          <Trash2 aria-hidden="true" data-icon="inline-start" />
+        </Button>
+      </div>
+      {children}
+    </section>
+  );
+}
+
+type HeaderTableProps = {
+  headers: RequestHeaderEntry[];
+  onChange: (headers: RequestHeaderEntry[]) => void;
+};
+
+function HeaderTable({ headers, onChange }: HeaderTableProps) {
+  if (headers.length === 0) {
+    return (
+      <button
+        type="button"
+        className="flex h-14 w-full items-center gap-2 border-t border-border px-11 text-left text-sm text-header-blue hover:bg-accent"
+        onClick={() => onChange([createHeader()])}
+      >
+        <Plus aria-hidden="true" className="size-5" />
+        Add request header
+      </button>
+    );
+  }
+
+  return (
+    <div className="border-t border-border">
+      <div className="grid h-7 grid-cols-[28px_1fr_92px_1.2fr_36px] items-center gap-2 px-3 text-xs font-medium text-muted-foreground max-[480px]:hidden">
+        <span />
+        <span>Name</span>
+        <span>Op</span>
+        <span>Value</span>
+        <span />
+      </div>
+      {headers.map((header) => (
+        <div
+          key={header.id}
+          className="grid min-h-10 grid-cols-[28px_1fr_92px_1.2fr_36px] items-center gap-2 border-t border-border px-3 max-[480px]:grid-cols-[28px_1fr_36px] max-[480px]:gap-y-1 max-[480px]:py-2"
+        >
+          <Checkbox
+            aria-label="Enable header"
+            checked={header.enabled}
+            onChange={(event) =>
+              patchHeader(headers, header.id, { enabled: event.target.checked }, onChange)
+            }
+          />
+          <Input
+            aria-label="Header name"
+            placeholder="Name"
+            value={header.name}
+            onChange={(event) =>
+              patchHeader(headers, header.id, { name: event.target.value }, onChange)
+            }
+          />
+          <Select
+            aria-label="Header operation"
+            className="max-[480px]:col-start-2 max-[480px]:row-start-2"
+            value={header.operation}
+            onChange={(event) =>
+              patchHeader(
+                headers,
+                header.id,
+                { operation: event.target.value as HeaderOperation },
+                onChange,
+              )
+            }
+          >
+            <option value="set">set</option>
+            <option value="append">append</option>
+            <option value="remove">remove</option>
+          </Select>
+          <Input
+            aria-label="Header value"
+            className="max-[480px]:col-start-2 max-[480px]:row-start-3"
+            placeholder={header.operation === 'remove' ? 'No value needed' : 'Value'}
+            value={header.value}
+            disabled={header.operation === 'remove'}
+            onChange={(event) =>
+              patchHeader(headers, header.id, { value: event.target.value }, onChange)
+            }
+          />
+          <Button
+            aria-label="Delete header"
+            type="button"
+            size="icon"
+            variant="ghost"
+            className="text-destructive max-[480px]:col-start-3 max-[480px]:row-start-1"
+            onClick={() => onChange(headers.filter((item) => item.id !== header.id))}
+          >
+            <Trash2 aria-hidden="true" data-icon="inline-start" />
+          </Button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+type FilterTableProps = {
+  filters: UrlFilter[];
+  onChange: (filters: UrlFilter[]) => void;
+};
+
+function FilterTable({ filters, onChange }: FilterTableProps) {
+  if (filters.length === 0) {
+    return (
+      <button
+        type="button"
+        className="flex h-14 w-full items-center gap-2 border-t border-border px-11 text-left text-sm text-header-blue hover:bg-accent"
+        onClick={() => {
+          void addCurrentHostFilter((filter) => onChange([filter]));
+        }}
+      >
+        <Filter aria-hidden="true" className="size-5" />
+        Add URL pattern filter
+      </button>
+    );
+  }
+
+  return (
+    <div className="border-t border-border">
+      {filters.map((filter) => (
+        <div
+          key={filter.id}
+          className="grid min-h-10 grid-cols-[28px_1fr_36px_36px] items-center gap-2 border-t border-border px-3"
+        >
+          <Checkbox
+            aria-label="Enable filter"
+            checked={filter.enabled}
+            onChange={(event) =>
+              patchFilter(filters, filter.id, { enabled: event.target.checked }, onChange)
+            }
+          />
+          <Input
+            aria-label="URL filter"
+            placeholder="^https?://([^/]+\\.)?example\\.com(:[0-9]+)?(/|$)"
+            value={filter.pattern}
+            onChange={(event) =>
+              patchFilter(filters, filter.id, { pattern: event.target.value }, onChange)
+            }
+          />
+          <GripVertical aria-hidden="true" className="size-4 text-muted-foreground" />
+          <Button
+            aria-label="Delete filter"
+            type="button"
+            size="icon"
+            variant="ghost"
+            className="text-destructive"
+            onClick={() => onChange(filters.filter((item) => item.id !== filter.id))}
+          >
+            <Trash2 aria-hidden="true" data-icon="inline-start" />
+          </Button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function ApplyNotice({ ruleCount }: { ruleCount: number }) {
+  return (
+    <div className="flex flex-col gap-3 px-3 py-4 text-sm">
+      <p className="leading-5 text-muted-foreground">
+        Your request header modifications are being applied to matching requests. Add a URL filter
+        to limit the active profile to specific hosts, paths, or tabs.
+      </p>
+      <div className="flex flex-wrap gap-2">
+        <Button type="button">
+          <ListPlus aria-hidden="true" data-icon="inline-start" />
+          Mod
+        </Button>
+        <Button type="button">
+          <Filter aria-hidden="true" data-icon="inline-start" />
+          Filter
+        </Button>
+        <Button type="button" variant="outline">
+          <ExternalLink aria-hidden="true" data-icon="inline-start" />
+          {ruleCount} dynamic rules
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+function createHeader(): RequestHeaderEntry {
+  return {
+    id: createId('header'),
+    enabled: true,
+    name: '',
+    value: '',
+    operation: 'set',
+  };
+}
+
+function createFilter(pattern = ''): UrlFilter {
+  return {
+    id: createId('filter'),
+    enabled: true,
+    pattern,
+  };
+}
+
+async function addCurrentHostFilter(onAdd: (filter: UrlFilter) => void) {
+  const pattern = await getCurrentHostRegex();
+  onAdd(createFilter(pattern));
+}
+
+function patchHeader(
+  headers: RequestHeaderEntry[],
+  id: string,
+  patch: Partial<RequestHeaderEntry>,
+  onChange: (headers: RequestHeaderEntry[]) => void,
+) {
+  onChange(headers.map((header) => (header.id === id ? { ...header, ...patch } : header)));
+}
+
+function patchFilter(
+  filters: UrlFilter[],
+  id: string,
+  patch: Partial<UrlFilter>,
+  onChange: (filters: UrlFilter[]) => void,
+) {
+  onChange(filters.map((filter) => (filter.id === id ? { ...filter, ...patch } : filter)));
+}
+
+function statusLabel(status: 'idle' | 'saving' | 'saved' | 'error', ruleCount: number): string {
+  if (status === 'saving') return 'saving';
+  if (status === 'error') return `${ruleCount} local`;
+  if (status === 'saved') return `${ruleCount} rules`;
+  return 'ready';
+}
