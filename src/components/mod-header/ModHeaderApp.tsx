@@ -17,7 +17,7 @@ import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { getCurrentHostRegex } from '@/lib/current-host';
-import { compileDynamicRules, countEnabledHeaders } from '@/lib/dnr';
+import { compileDynamicRules } from '@/lib/dnr';
 import { createId } from '@/lib/ids';
 import { DEFAULT_STATE } from '@/lib/sample-state';
 import { loadHeaderState, saveHeaderState } from '@/lib/storage';
@@ -27,6 +27,7 @@ import type {
   HeaderState,
   RequestHeaderEntry,
   UrlFilter,
+  UrlRedirect,
 } from '@/lib/types';
 import { cn } from '@/lib/utils';
 
@@ -82,7 +83,6 @@ export function ModHeaderApp({ surface }: Props) {
   );
 
   const localRuleCount = useMemo(() => compileDynamicRules(state).length, [state]);
-  const enabledHeaderCount = useMemo(() => countEnabledHeaders(state), [state]);
 
   function updateActiveGroup(updater: (group: HeaderGroup) => HeaderGroup) {
     updateGroup(activeGroup.id, updater);
@@ -100,8 +100,10 @@ export function ModHeaderApp({ surface }: Props) {
       id: createId('profile'),
       name: `Profile ${state.groups.length + 1}`,
       enabled: true,
-      headers: [],
+      requestHeaders: [],
+      responseHeaders: [],
       filters: [],
+      redirects: [],
     };
     setState((current) => ({
       activeGroupId: nextGroup.id,
@@ -125,8 +127,19 @@ export function ModHeaderApp({ surface }: Props) {
       ...activeGroup,
       id: createId('profile'),
       name: `${activeGroup.name} Copy`,
-      headers: activeGroup.headers.map((header) => ({ ...header, id: createId('header') })),
+      requestHeaders: activeGroup.requestHeaders.map((header) => ({
+        ...header,
+        id: createId('header'),
+      })),
+      responseHeaders: activeGroup.responseHeaders.map((header) => ({
+        ...header,
+        id: createId('header'),
+      })),
       filters: activeGroup.filters.map((filter) => ({ ...filter, id: createId('filter') })),
+      redirects: activeGroup.redirects.map((redirect) => ({
+        ...redirect,
+        id: createId('redirect'),
+      })),
     };
     setState((current) => ({
       activeGroupId: copy.id,
@@ -176,20 +189,55 @@ export function ModHeaderApp({ surface }: Props) {
           <div className="min-h-0 flex-1 overflow-auto">
             <RuleSection
               title="Request headers"
-              checked={activeGroup.enabled}
-              badge={`${enabledHeaderCount} active`}
-              onToggle={(enabled) => updateActiveGroup((group) => ({ ...group, enabled }))}
+              checked={activeGroup.requestHeaders.some((header) => header.enabled)}
+              badge={`${countEnabled(activeGroup.requestHeaders)} active`}
+              onToggle={(enabled) => {
+                updateActiveGroup((group) => ({
+                  ...group,
+                  requestHeaders: group.requestHeaders.map((header) => ({ ...header, enabled })),
+                }));
+              }}
               onAdd={() => {
                 updateActiveGroup((group) => ({
                   ...group,
-                  headers: [...group.headers, createHeader()],
+                  requestHeaders: [...group.requestHeaders, createHeader()],
                 }));
               }}
-              onClear={() => updateActiveGroup((group) => ({ ...group, headers: [] }))}
+              onClear={() => updateActiveGroup((group) => ({ ...group, requestHeaders: [] }))}
             >
               <HeaderTable
-                headers={activeGroup.headers}
-                onChange={(headers) => updateActiveGroup((group) => ({ ...group, headers }))}
+                addLabel="Add request header"
+                headers={activeGroup.requestHeaders}
+                onChange={(requestHeaders) =>
+                  updateActiveGroup((group) => ({ ...group, requestHeaders }))
+                }
+              />
+            </RuleSection>
+
+            <RuleSection
+              title="Response headers"
+              checked={activeGroup.responseHeaders.some((header) => header.enabled)}
+              badge={`${countEnabled(activeGroup.responseHeaders)} active`}
+              onToggle={(enabled) => {
+                updateActiveGroup((group) => ({
+                  ...group,
+                  responseHeaders: group.responseHeaders.map((header) => ({ ...header, enabled })),
+                }));
+              }}
+              onAdd={() => {
+                updateActiveGroup((group) => ({
+                  ...group,
+                  responseHeaders: [...group.responseHeaders, createHeader()],
+                }));
+              }}
+              onClear={() => updateActiveGroup((group) => ({ ...group, responseHeaders: [] }))}
+            >
+              <HeaderTable
+                addLabel="Add response header"
+                headers={activeGroup.responseHeaders}
+                onChange={(responseHeaders) =>
+                  updateActiveGroup((group) => ({ ...group, responseHeaders }))
+                }
               />
             </RuleSection>
 
@@ -218,6 +266,37 @@ export function ModHeaderApp({ surface }: Props) {
               <FilterTable
                 filters={activeGroup.filters}
                 onChange={(filters) => updateActiveGroup((group) => ({ ...group, filters }))}
+              />
+            </RuleSection>
+
+            <RuleSection
+              title="URL redirects"
+              checked={activeGroup.redirects.some((redirect) => redirect.enabled)}
+              badge={
+                activeGroup.filters.some((filter) => filter.enabled && filter.pattern.trim())
+                  ? `${countEnabledRedirects(activeGroup.redirects)} active`
+                  : 'needs filter'
+              }
+              onToggle={(enabled) => {
+                updateActiveGroup((group) => ({
+                  ...group,
+                  redirects: group.redirects.map((redirect) => ({ ...redirect, enabled })),
+                }));
+              }}
+              onAdd={() => {
+                updateActiveGroup((group) => ({
+                  ...group,
+                  redirects: [...group.redirects, createRedirect()],
+                }));
+              }}
+              onClear={() => updateActiveGroup((group) => ({ ...group, redirects: [] }))}
+            >
+              <RedirectTable
+                redirects={activeGroup.redirects}
+                hasEnabledFilter={activeGroup.filters.some(
+                  (filter) => filter.enabled && filter.pattern.trim(),
+                )}
+                onChange={(redirects) => updateActiveGroup((group) => ({ ...group, redirects }))}
               />
             </RuleSection>
 
@@ -431,11 +510,12 @@ function RuleSection({
 }
 
 type HeaderTableProps = {
+  addLabel: string;
   headers: RequestHeaderEntry[];
   onChange: (headers: RequestHeaderEntry[]) => void;
 };
 
-function HeaderTable({ headers, onChange }: HeaderTableProps) {
+function HeaderTable({ addLabel, headers, onChange }: HeaderTableProps) {
   if (headers.length === 0) {
     return (
       <button
@@ -444,7 +524,7 @@ function HeaderTable({ headers, onChange }: HeaderTableProps) {
         onClick={() => onChange([createHeader()])}
       >
         <Plus aria-hidden="true" className="size-5" />
-        Add request header
+        {addLabel}
       </button>
     );
   }
@@ -581,12 +661,75 @@ function FilterTable({ filters, onChange }: FilterTableProps) {
   );
 }
 
+type RedirectTableProps = {
+  redirects: UrlRedirect[];
+  hasEnabledFilter: boolean;
+  onChange: (redirects: UrlRedirect[]) => void;
+};
+
+function RedirectTable({ redirects, hasEnabledFilter, onChange }: RedirectTableProps) {
+  if (redirects.length === 0) {
+    return (
+      <button
+        type="button"
+        className="flex h-14 w-full items-center gap-2 border-t border-border px-11 text-left text-sm text-header-blue hover:bg-accent"
+        onClick={() => onChange([createRedirect()])}
+      >
+        <ExternalLink aria-hidden="true" className="size-5" />
+        Add URL redirect
+      </button>
+    );
+  }
+
+  return (
+    <div className="border-t border-border">
+      {!hasEnabledFilter ? (
+        <p className="border-b border-border px-11 py-2 text-xs text-muted-foreground">
+          Redirects require at least one enabled URL filter in this profile.
+        </p>
+      ) : null}
+      {redirects.map((redirect) => (
+        <div
+          key={redirect.id}
+          className="grid min-h-10 grid-cols-[28px_1fr_36px] items-center gap-2 border-t border-border px-3"
+        >
+          <Checkbox
+            aria-label="Enable redirect"
+            checked={redirect.enabled}
+            onChange={(event) =>
+              patchRedirect(redirects, redirect.id, { enabled: event.target.checked }, onChange)
+            }
+          />
+          <Input
+            aria-label="Redirect target URL"
+            placeholder="https://example.com/new-path"
+            value={redirect.targetUrl}
+            onChange={(event) =>
+              patchRedirect(redirects, redirect.id, { targetUrl: event.target.value }, onChange)
+            }
+          />
+          <Button
+            aria-label="Delete redirect"
+            type="button"
+            size="icon"
+            variant="ghost"
+            className="text-destructive"
+            onClick={() => onChange(redirects.filter((item) => item.id !== redirect.id))}
+          >
+            <Trash2 aria-hidden="true" data-icon="inline-start" />
+          </Button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function ApplyNotice({ ruleCount }: { ruleCount: number }) {
   return (
     <div className="flex flex-col gap-3 px-3 py-4 text-sm">
       <p className="leading-5 text-muted-foreground">
-        Your request header modifications are being applied to matching requests. Add a URL filter
-        to limit the active profile to specific hosts, paths, or tabs.
+        Your request and response header modifications are being applied locally to matching
+        traffic. Add a URL filter to limit the active profile to specific hosts, paths, or tabs.
       </p>
       <div className="flex flex-wrap gap-2">
         <Button type="button">
@@ -624,6 +767,22 @@ function createFilter(pattern = ''): UrlFilter {
   };
 }
 
+function createRedirect(): UrlRedirect {
+  return {
+    id: createId('redirect'),
+    enabled: true,
+    targetUrl: '',
+  };
+}
+
+function countEnabled(headers: RequestHeaderEntry[]): number {
+  return headers.filter((header) => header.enabled && header.name.trim()).length;
+}
+
+function countEnabledRedirects(redirects: UrlRedirect[]): number {
+  return redirects.filter((redirect) => redirect.enabled && redirect.targetUrl.trim()).length;
+}
+
 async function addCurrentHostFilter(onAdd: (filter: UrlFilter) => void) {
   const pattern = await getCurrentHostRegex();
   onAdd(createFilter(pattern));
@@ -645,6 +804,17 @@ function patchFilter(
   onChange: (filters: UrlFilter[]) => void,
 ) {
   onChange(filters.map((filter) => (filter.id === id ? { ...filter, ...patch } : filter)));
+}
+
+function patchRedirect(
+  redirects: UrlRedirect[],
+  id: string,
+  patch: Partial<UrlRedirect>,
+  onChange: (redirects: UrlRedirect[]) => void,
+) {
+  onChange(
+    redirects.map((redirect) => (redirect.id === id ? { ...redirect, ...patch } : redirect)),
+  );
 }
 
 function statusLabel(status: 'idle' | 'saving' | 'saved' | 'error', ruleCount: number): string {

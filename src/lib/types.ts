@@ -14,12 +14,20 @@ export type UrlFilter = {
   pattern: string;
 };
 
+export type UrlRedirect = {
+  id: string;
+  enabled: boolean;
+  targetUrl: string;
+};
+
 export type HeaderGroup = {
   id: string;
   name: string;
   enabled: boolean;
-  headers: RequestHeaderEntry[];
+  requestHeaders: RequestHeaderEntry[];
+  responseHeaders: RequestHeaderEntry[];
   filters: UrlFilter[];
+  redirects: UrlRedirect[];
 };
 
 export type HeaderState = {

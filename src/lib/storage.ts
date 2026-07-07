@@ -9,11 +9,11 @@ export async function loadHeaderState(): Promise<HeaderState> {
   }
 
   const result = await chrome.storage.local.get(STORAGE_KEY);
-  return normalizeState(result[STORAGE_KEY]);
+  return normalizeHeaderState(result[STORAGE_KEY]);
 }
 
 export async function saveHeaderState(state: HeaderState): Promise<SaveResult> {
-  const normalized = normalizeState(state);
+  const normalized = normalizeHeaderState(state);
 
   if (!hasChromeStorage()) {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(normalized));
@@ -40,44 +40,42 @@ function loadFromLocalStorage(): HeaderState {
   if (!raw) return DEFAULT_STATE;
 
   try {
-    return normalizeState(JSON.parse(raw));
+    return normalizeHeaderState(JSON.parse(raw));
   } catch {
     return DEFAULT_STATE;
   }
 }
 
-function normalizeState(value: unknown): HeaderState {
+export function normalizeHeaderState(value: unknown): HeaderState {
   const candidate = value as Partial<HeaderState> | undefined;
   if (!candidate?.groups?.length) return DEFAULT_STATE;
 
   const groups = candidate.groups.map((group, index) => {
-    const headers = Array.isArray(group.headers)
-      ? group.headers.map((header, headerIndex) => {
-          const operation: HeaderOperation =
-            header.operation === 'append' || header.operation === 'remove'
-              ? header.operation
-              : 'set';
-
-          return {
-            id: String(header.id || `header-${index + 1}-${headerIndex + 1}`),
-            enabled: header.enabled !== false,
-            name: String(header.name || ''),
-            value: String(header.value || ''),
-            operation,
-          };
-        })
-      : [];
+    const legacyGroup = group as typeof group & {
+      headers?: unknown[];
+    };
+    const requestSource = Array.isArray(group.requestHeaders)
+      ? group.requestHeaders
+      : legacyGroup.headers;
 
     return {
       id: String(group.id || `profile-${index + 1}`),
       name: String(group.name || `Profile ${index + 1}`),
       enabled: group.enabled !== false,
-      headers,
+      requestHeaders: normalizeHeaders(requestSource, index, 'request'),
+      responseHeaders: normalizeHeaders(group.responseHeaders, index, 'response'),
       filters: Array.isArray(group.filters)
         ? group.filters.map((filter, filterIndex) => ({
             id: String(filter.id || `filter-${index + 1}-${filterIndex + 1}`),
             enabled: filter.enabled !== false,
             pattern: String(filter.pattern || ''),
+          }))
+        : [],
+      redirects: Array.isArray(group.redirects)
+        ? group.redirects.map((redirect, redirectIndex) => ({
+            id: String(redirect.id || `redirect-${index + 1}-${redirectIndex + 1}`),
+            enabled: redirect.enabled !== false,
+            targetUrl: String(redirect.targetUrl || ''),
           }))
         : [],
     };
@@ -87,6 +85,32 @@ function normalizeState(value: unknown): HeaderState {
     activeGroupId: groups.find((group) => group.id === candidate.activeGroupId)?.id || groups[0].id,
     groups,
   };
+}
+
+function normalizeHeaders(value: unknown, groupIndex: number, scope: 'request' | 'response') {
+  if (!Array.isArray(value)) return [];
+
+  return value.map((header, headerIndex) => {
+    const candidate = header as {
+      id?: unknown;
+      enabled?: unknown;
+      name?: unknown;
+      value?: unknown;
+      operation?: unknown;
+    };
+    const operation: HeaderOperation =
+      candidate.operation === 'append' || candidate.operation === 'remove'
+        ? candidate.operation
+        : 'set';
+
+    return {
+      id: String(candidate.id || `${scope}-header-${groupIndex + 1}-${headerIndex + 1}`),
+      enabled: candidate.enabled !== false,
+      name: String(candidate.name || ''),
+      value: String(candidate.value || ''),
+      operation,
+    };
+  });
 }
 
 function normalizeSaveResult(value: unknown): SaveResult {

@@ -7,7 +7,7 @@ export const DEFAULT_STATE: HeaderState = {
       id: 'profile-1',
       name: 'Profile 1',
       enabled: true,
-      headers: [
+      requestHeaders: [
         {
           id: 'header-debug',
           enabled: false,
@@ -16,6 +16,7 @@ export const DEFAULT_STATE: HeaderState = {
           operation: 'set',
         },
       ],
+      responseHeaders: [],
       filters: [
         {
           id: 'filter-example',
@@ -23,6 +24,7 @@ export const DEFAULT_STATE: HeaderState = {
           pattern: '||example.com/',
         },
       ],
+      redirects: [],
     },
   ],
 };
