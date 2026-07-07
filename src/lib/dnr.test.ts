@@ -152,6 +152,50 @@ describe('compileDynamicRules', () => {
     expect(rules[0].action.requestHeaders).toEqual([{ header: 'Cookie', operation: 'remove' }]);
   });
 
+  it('builds cookie shortcut headers as request and response modifications', () => {
+    const state: HeaderState = {
+      activeGroupId: 'g1',
+      groups: [
+        {
+          id: 'g1',
+          name: 'Profile 1',
+          enabled: true,
+          requestHeaders: [
+            {
+              id: 'h1',
+              enabled: true,
+              name: 'Cookie',
+              value: 'session=local',
+              operation: 'set',
+            },
+          ],
+          responseHeaders: [
+            {
+              id: 'h2',
+              enabled: true,
+              name: 'Set-Cookie',
+              value: 'session=local; Path=/',
+              operation: 'append',
+            },
+          ],
+          filters: [],
+          redirects: [],
+          resourceTypes: DEFAULT_RESOURCE_TYPES,
+        },
+      ],
+    };
+
+    const rules = compileDynamicRules(state);
+
+    expect(rules).toHaveLength(2);
+    expect(rules[0].action.requestHeaders).toEqual([
+      { header: 'Cookie', operation: 'set', value: 'session=local' },
+    ]);
+    expect(rules[1].action.responseHeaders).toEqual([
+      { header: 'Set-Cookie', operation: 'append', value: 'session=local; Path=/' },
+    ]);
+  });
+
   it('builds response-header rules separately from request headers', () => {
     const state: HeaderState = {
       activeGroupId: 'g1',

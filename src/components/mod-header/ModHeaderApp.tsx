@@ -1,6 +1,7 @@
 import {
   ArrowDownAZ,
   Check,
+  Cookie,
   Download,
   ExternalLink,
   Filter,
@@ -274,6 +275,53 @@ export function ModHeaderApp({ surface }: Props) {
                 addLabel="Add response header"
                 headers={activeGroup.responseHeaders}
                 onChange={(responseHeaders) =>
+                  updateActiveGroup((group) => ({ ...group, responseHeaders }))
+                }
+              />
+            </RuleSection>
+
+            <RuleSection
+              title="Cookie headers"
+              checked={hasEnabledCookieHeaders(activeGroup)}
+              badge={`${countCookieHeaders(activeGroup)} active`}
+              onToggle={(enabled) => {
+                updateActiveGroup((group) => ({
+                  ...group,
+                  requestHeaders: group.requestHeaders.map((header) =>
+                    isRequestCookieHeader(header) ? { ...header, enabled } : header,
+                  ),
+                  responseHeaders: group.responseHeaders.map((header) =>
+                    isResponseSetCookieHeader(header) ? { ...header, enabled } : header,
+                  ),
+                }));
+              }}
+              onAdd={() => {
+                updateActiveGroup((group) => ({
+                  ...group,
+                  requestHeaders: upsertNamedHeader(group.requestHeaders, 'Cookie', {
+                    enabled: true,
+                  }),
+                }));
+              }}
+              onClear={() => {
+                updateActiveGroup((group) => ({
+                  ...group,
+                  requestHeaders: group.requestHeaders.filter(
+                    (header) => !isRequestCookieHeader(header),
+                  ),
+                  responseHeaders: group.responseHeaders.filter(
+                    (header) => !isResponseSetCookieHeader(header),
+                  ),
+                }));
+              }}
+            >
+              <CookieShortcutTable
+                requestHeaders={activeGroup.requestHeaders}
+                responseHeaders={activeGroup.responseHeaders}
+                onChangeRequestHeaders={(requestHeaders) =>
+                  updateActiveGroup((group) => ({ ...group, requestHeaders }))
+                }
+                onChangeResponseHeaders={(responseHeaders) =>
                   updateActiveGroup((group) => ({ ...group, responseHeaders }))
                 }
               />
@@ -679,6 +727,111 @@ function HeaderTable({ addLabel, headers, onChange }: HeaderTableProps) {
   );
 }
 
+type CookieShortcutTableProps = {
+  requestHeaders: RequestHeaderEntry[];
+  responseHeaders: RequestHeaderEntry[];
+  onChangeRequestHeaders: (headers: RequestHeaderEntry[]) => void;
+  onChangeResponseHeaders: (headers: RequestHeaderEntry[]) => void;
+};
+
+function CookieShortcutTable({
+  requestHeaders,
+  responseHeaders,
+  onChangeRequestHeaders,
+  onChangeResponseHeaders,
+}: CookieShortcutTableProps) {
+  const cookieHeader = findNamedHeader(requestHeaders, 'Cookie');
+  const setCookieHeader = findNamedHeader(responseHeaders, 'Set-Cookie');
+
+  return (
+    <div className="border-t border-border">
+      <CookieShortcutRow
+        label="Request Cookie"
+        headerName="Cookie"
+        header={cookieHeader}
+        placeholder="session=local; debug=true"
+        onChange={(patch) =>
+          onChangeRequestHeaders(upsertNamedHeader(requestHeaders, 'Cookie', patch))
+        }
+        onDelete={() => onChangeRequestHeaders(removeNamedHeader(requestHeaders, 'Cookie'))}
+      />
+      <CookieShortcutRow
+        label="Response Set-Cookie"
+        headerName="Set-Cookie"
+        header={setCookieHeader}
+        placeholder="session=local; Path=/; HttpOnly"
+        onChange={(patch) =>
+          onChangeResponseHeaders(upsertNamedHeader(responseHeaders, 'Set-Cookie', patch))
+        }
+        onDelete={() => onChangeResponseHeaders(removeNamedHeader(responseHeaders, 'Set-Cookie'))}
+      />
+    </div>
+  );
+}
+
+type CookieShortcutRowProps = {
+  label: string;
+  headerName: string;
+  header: RequestHeaderEntry | undefined;
+  placeholder: string;
+  onChange: (patch: Partial<RequestHeaderEntry>) => void;
+  onDelete: () => void;
+};
+
+function CookieShortcutRow({
+  label,
+  headerName,
+  header,
+  placeholder,
+  onChange,
+  onDelete,
+}: CookieShortcutRowProps) {
+  const operation = header?.operation || 'set';
+
+  return (
+    <div className="grid min-h-10 grid-cols-[28px_140px_92px_1fr_36px] items-center gap-2 border-t border-border px-3 max-[560px]:grid-cols-[28px_1fr_36px] max-[560px]:gap-y-1 max-[560px]:py-2">
+      <Checkbox
+        aria-label={`Enable ${label}`}
+        checked={header?.enabled || false}
+        onChange={(event) => onChange({ enabled: event.target.checked })}
+      />
+      <span className="flex min-w-0 items-center gap-1.5 truncate text-sm font-medium">
+        <Cookie aria-hidden="true" className="size-4 shrink-0 text-header-blue" />
+        {label}
+      </span>
+      <Select
+        aria-label={`${label} operation`}
+        className="max-[560px]:col-start-2 max-[560px]:row-start-2"
+        value={operation}
+        onChange={(event) => onChange({ operation: event.target.value as HeaderOperation })}
+      >
+        <option value="set">set</option>
+        <option value="append">append</option>
+        <option value="remove">remove</option>
+      </Select>
+      <Input
+        aria-label={`${label} value`}
+        className="max-[560px]:col-start-2 max-[560px]:row-start-3"
+        placeholder={operation === 'remove' ? headerName : placeholder}
+        value={header?.value || ''}
+        disabled={operation === 'remove'}
+        onChange={(event) => onChange({ value: event.target.value })}
+      />
+      <Button
+        aria-label={`Delete ${label}`}
+        type="button"
+        size="icon"
+        variant="ghost"
+        className="text-destructive max-[560px]:col-start-3 max-[560px]:row-start-1"
+        disabled={!header}
+        onClick={onDelete}
+      >
+        <Trash2 aria-hidden="true" data-icon="inline-start" />
+      </Button>
+    </div>
+  );
+}
+
 type FilterTableProps = {
   filters: UrlFilter[];
   onChange: (filters: UrlFilter[]) => void;
@@ -938,6 +1091,16 @@ function createHeader(): RequestHeaderEntry {
   };
 }
 
+function createNamedHeader(name: string, operation: HeaderOperation = 'set'): RequestHeaderEntry {
+  return {
+    id: createId('header'),
+    enabled: true,
+    name,
+    value: '',
+    operation,
+  };
+}
+
 function createFilter(pattern = ''): UrlFilter {
   return {
     id: createId('filter'),
@@ -960,6 +1123,61 @@ function countEnabled(headers: RequestHeaderEntry[]): number {
 
 function countEnabledRedirects(redirects: UrlRedirect[]): number {
   return redirects.filter((redirect) => redirect.enabled && redirect.targetUrl.trim()).length;
+}
+
+function hasEnabledCookieHeaders(group: HeaderGroup): boolean {
+  return (
+    group.requestHeaders.some((header) => isRequestCookieHeader(header) && header.enabled) ||
+    group.responseHeaders.some((header) => isResponseSetCookieHeader(header) && header.enabled)
+  );
+}
+
+function countCookieHeaders(group: HeaderGroup): number {
+  return (
+    group.requestHeaders.filter((header) => isRequestCookieHeader(header) && header.enabled)
+      .length +
+    group.responseHeaders.filter((header) => isResponseSetCookieHeader(header) && header.enabled)
+      .length
+  );
+}
+
+function isRequestCookieHeader(header: RequestHeaderEntry): boolean {
+  return isNamedHeader(header, 'Cookie');
+}
+
+function isResponseSetCookieHeader(header: RequestHeaderEntry): boolean {
+  return isNamedHeader(header, 'Set-Cookie');
+}
+
+function findNamedHeader(
+  headers: RequestHeaderEntry[],
+  name: string,
+): RequestHeaderEntry | undefined {
+  return headers.find((header) => isNamedHeader(header, name));
+}
+
+function upsertNamedHeader(
+  headers: RequestHeaderEntry[],
+  name: string,
+  patch: Partial<RequestHeaderEntry>,
+): RequestHeaderEntry[] {
+  const nextPatch = { ...patch, name };
+
+  if (headers.some((header) => isNamedHeader(header, name))) {
+    return headers.map((header) =>
+      isNamedHeader(header, name) ? { ...header, ...nextPatch } : header,
+    );
+  }
+
+  return [...headers, { ...createNamedHeader(name), ...nextPatch }];
+}
+
+function removeNamedHeader(headers: RequestHeaderEntry[], name: string): RequestHeaderEntry[] {
+  return headers.filter((header) => !isNamedHeader(header, name));
+}
+
+function isNamedHeader(header: RequestHeaderEntry, name: string): boolean {
+  return header.name.trim().toLowerCase() === name.toLowerCase();
 }
 
 function toggleResourceType(
