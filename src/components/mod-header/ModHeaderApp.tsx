@@ -1,5 +1,7 @@
 import {
   ArrowDownAZ,
+  Check,
+  Download,
   ExternalLink,
   Filter,
   GripVertical,
@@ -8,6 +10,8 @@ import {
   Redo2,
   Trash2,
   Undo2,
+  Upload,
+  X,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { Badge } from '@/components/ui/badge';
@@ -19,6 +23,7 @@ import { Switch } from '@/components/ui/switch';
 import { getCurrentHostRegex } from '@/lib/current-host';
 import { compileDynamicRules } from '@/lib/dnr';
 import { createId } from '@/lib/ids';
+import { parsePortableState, stringifyPortableState } from '@/lib/portable-state';
 import { DEFAULT_STATE } from '@/lib/sample-state';
 import { loadHeaderState, saveHeaderState } from '@/lib/storage';
 import type {
@@ -42,6 +47,9 @@ export function ModHeaderApp({ surface }: Props) {
   const [loaded, setLoaded] = useState(false);
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [lastRuleCount, setLastRuleCount] = useState(0);
+  const [transferMode, setTransferMode] = useState<'idle' | 'export' | 'import'>('idle');
+  const [transferText, setTransferText] = useState('');
+  const [transferMessage, setTransferMessage] = useState('');
 
   useEffect(() => {
     let active = true;
@@ -145,6 +153,32 @@ export function ModHeaderApp({ surface }: Props) {
       activeGroupId: copy.id,
       groups: [...current.groups, copy],
     }));
+  }
+
+  function openExportPanel() {
+    setTransferText(stringifyPortableState(state));
+    setTransferMessage('Export ready');
+    setTransferMode('export');
+  }
+
+  function openImportPanel() {
+    setTransferText('');
+    setTransferMessage('');
+    setTransferMode('import');
+  }
+
+  function applyImport() {
+    const result = parsePortableState(transferText);
+
+    if (!result.ok) {
+      setTransferMessage(result.error);
+      return;
+    }
+
+    setState(result.state);
+    setTransferMessage(`Imported ${result.state.groups.length} profiles`);
+    setTransferMode('idle');
+    setTransferText('');
   }
 
   if (!activeGroup) {
@@ -300,7 +334,17 @@ export function ModHeaderApp({ surface }: Props) {
               />
             </RuleSection>
 
-            <ApplyNotice ruleCount={localRuleCount} />
+            <ApplyNotice
+              ruleCount={localRuleCount}
+              transferMode={transferMode}
+              transferText={transferText}
+              transferMessage={transferMessage}
+              onOpenExport={openExportPanel}
+              onOpenImport={openImportPanel}
+              onChangeTransferText={setTransferText}
+              onApplyImport={applyImport}
+              onCloseTransfer={() => setTransferMode('idle')}
+            />
           </div>
         </section>
       </div>
@@ -724,7 +768,29 @@ function RedirectTable({ redirects, hasEnabledFilter, onChange }: RedirectTableP
   );
 }
 
-function ApplyNotice({ ruleCount }: { ruleCount: number }) {
+type ApplyNoticeProps = {
+  ruleCount: number;
+  transferMode: 'idle' | 'export' | 'import';
+  transferText: string;
+  transferMessage: string;
+  onOpenExport: () => void;
+  onOpenImport: () => void;
+  onChangeTransferText: (text: string) => void;
+  onApplyImport: () => void;
+  onCloseTransfer: () => void;
+};
+
+function ApplyNotice({
+  ruleCount,
+  transferMode,
+  transferText,
+  transferMessage,
+  onOpenExport,
+  onOpenImport,
+  onChangeTransferText,
+  onApplyImport,
+  onCloseTransfer,
+}: ApplyNoticeProps) {
   return (
     <div className="flex flex-col gap-3 px-3 py-4 text-sm">
       <p className="leading-5 text-muted-foreground">
@@ -744,7 +810,57 @@ function ApplyNotice({ ruleCount }: { ruleCount: number }) {
           <ExternalLink aria-hidden="true" data-icon="inline-start" />
           {ruleCount} dynamic rules
         </Button>
+        <Button data-testid="local-export" type="button" variant="outline" onClick={onOpenExport}>
+          <Download aria-hidden="true" data-icon="inline-start" />
+          Export
+        </Button>
+        <Button data-testid="local-import" type="button" variant="outline" onClick={onOpenImport}>
+          <Upload aria-hidden="true" data-icon="inline-start" />
+          Import
+        </Button>
       </div>
+      {transferMessage ? (
+        <Badge className="w-fit bg-muted text-muted-foreground">{transferMessage}</Badge>
+      ) : null}
+      {transferMode !== 'idle' ? (
+        <div className="flex flex-col gap-2 border-t border-border pt-3">
+          <div className="flex items-center gap-2">
+            <h3 className="min-w-0 flex-1 text-xs font-semibold uppercase text-muted-foreground">
+              {transferMode === 'export' ? 'Local export JSON' : 'Local import JSON'}
+            </h3>
+            {transferMode === 'import' ? (
+              <Button
+                data-testid="apply-local-import"
+                type="button"
+                size="sm"
+                onClick={onApplyImport}
+              >
+                <Check aria-hidden="true" data-icon="inline-start" />
+                Apply
+              </Button>
+            ) : null}
+            <Button
+              aria-label="Close local JSON panel"
+              type="button"
+              variant="toolbar"
+              size="icon"
+              className="size-7"
+              onClick={onCloseTransfer}
+            >
+              <X aria-hidden="true" data-icon="inline-start" />
+            </Button>
+          </div>
+          <textarea
+            data-testid="local-json"
+            aria-label={transferMode === 'export' ? 'Local export JSON' : 'Local import JSON'}
+            className="h-36 w-full resize-y border border-input bg-background px-2 py-1.5 font-mono text-xs leading-5 outline-none transition-colors focus:border-ring"
+            readOnly={transferMode === 'export'}
+            spellCheck={false}
+            value={transferText}
+            onChange={(event) => onChangeTransferText(event.target.value)}
+          />
+        </div>
+      ) : null}
     </div>
   );
 }
