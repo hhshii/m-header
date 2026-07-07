@@ -14,7 +14,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -45,8 +45,15 @@ type Props = {
   surface: Surface;
 };
 
+type HistoryState = {
+  past: HeaderState[];
+  future: HeaderState[];
+};
+
 export function ModHeaderApp({ surface }: Props) {
   const [state, setState] = useState<HeaderState>(DEFAULT_STATE);
+  const stateRef = useRef<HeaderState>(DEFAULT_STATE);
+  const [history, setHistory] = useState<HistoryState>({ past: [], future: [] });
   const [loaded, setLoaded] = useState(false);
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [lastRuleCount, setLastRuleCount] = useState(0);
@@ -58,6 +65,7 @@ export function ModHeaderApp({ surface }: Props) {
     let active = true;
     loadHeaderState().then((nextState) => {
       if (!active) return;
+      stateRef.current = nextState;
       setState(nextState);
       setLoaded(true);
     });
@@ -99,11 +107,41 @@ export function ModHeaderApp({ surface }: Props) {
     updateGroup(activeGroup.id, updater);
   }
 
+  function selectGroup(groupId: string) {
+    const next = { ...stateRef.current, activeGroupId: groupId };
+    stateRef.current = next;
+    setState(next);
+  }
+
   function updateGroup(groupId: string, updater: (group: HeaderGroup) => HeaderGroup) {
-    setState((current) => ({
+    commitState((current) => ({
       ...current,
       groups: current.groups.map((group) => (group.id === groupId ? updater(group) : group)),
     }));
+  }
+
+  function commitState(updater: (current: HeaderState) => HeaderState) {
+    const current = stateRef.current;
+    const next = updater(current);
+
+    stateRef.current = next;
+    setHistory((currentHistory) => ({
+      past: [...currentHistory.past.slice(-49), current],
+      future: [],
+    }));
+    setState(next);
+  }
+
+  function undoLastChange() {
+    const previous = history.past[history.past.length - 1];
+    if (!previous) return;
+
+    setHistory({
+      past: history.past.slice(0, -1),
+      future: [stateRef.current, ...history.future.slice(0, 49)],
+    });
+    stateRef.current = previous;
+    setState(previous);
   }
 
   function addGroup() {
@@ -117,7 +155,7 @@ export function ModHeaderApp({ surface }: Props) {
       redirects: [],
       resourceTypes: DEFAULT_RESOURCE_TYPES,
     };
-    setState((current) => ({
+    commitState((current) => ({
       activeGroupId: nextGroup.id,
       groups: [...current.groups, nextGroup],
     }));
@@ -125,7 +163,7 @@ export function ModHeaderApp({ surface }: Props) {
 
   function removeActiveGroup() {
     if (state.groups.length === 1) return;
-    setState((current) => {
+    commitState((current) => {
       const groups = current.groups.filter((group) => group.id !== activeGroup.id);
       return {
         activeGroupId: groups[0].id,
@@ -154,7 +192,7 @@ export function ModHeaderApp({ surface }: Props) {
       })),
       resourceTypes: [...activeGroup.resourceTypes],
     };
-    setState((current) => ({
+    commitState((current) => ({
       activeGroupId: copy.id,
       groups: [...current.groups, copy],
     }));
@@ -180,7 +218,7 @@ export function ModHeaderApp({ surface }: Props) {
       return;
     }
 
-    setState(result.state);
+    commitState(() => result.state);
     setTransferMessage(`Imported ${result.state.groups.length} profiles`);
     setTransferMode('idle');
     setTransferText('');
@@ -208,7 +246,7 @@ export function ModHeaderApp({ surface }: Props) {
         <ProfileRail
           groups={state.groups}
           activeGroupId={state.activeGroupId}
-          onSelect={(groupId) => setState((current) => ({ ...current, activeGroupId: groupId }))}
+          onSelect={selectGroup}
           onAdd={addGroup}
         />
         <section className="flex min-w-0 flex-1 flex-col">
@@ -222,6 +260,8 @@ export function ModHeaderApp({ surface }: Props) {
             onAddGroup={addGroup}
             onDuplicate={duplicateActiveGroup}
             onRemove={removeActiveGroup}
+            onUndo={undoLastChange}
+            undoDisabled={history.past.length === 0}
             removeDisabled={state.groups.length === 1}
           />
 
@@ -243,6 +283,12 @@ export function ModHeaderApp({ surface }: Props) {
                 }));
               }}
               onClear={() => updateActiveGroup((group) => ({ ...group, requestHeaders: [] }))}
+              onSort={() =>
+                updateActiveGroup((group) => ({
+                  ...group,
+                  requestHeaders: sortHeaders(group.requestHeaders),
+                }))
+              }
             >
               <HeaderTable
                 addLabel="Add request header"
@@ -270,6 +316,12 @@ export function ModHeaderApp({ surface }: Props) {
                 }));
               }}
               onClear={() => updateActiveGroup((group) => ({ ...group, responseHeaders: [] }))}
+              onSort={() =>
+                updateActiveGroup((group) => ({
+                  ...group,
+                  responseHeaders: sortHeaders(group.responseHeaders),
+                }))
+              }
             >
               <HeaderTable
                 addLabel="Add response header"
@@ -314,6 +366,13 @@ export function ModHeaderApp({ surface }: Props) {
                   ),
                 }));
               }}
+              onSort={() => {
+                updateActiveGroup((group) => ({
+                  ...group,
+                  requestHeaders: sortHeaders(group.requestHeaders),
+                  responseHeaders: sortHeaders(group.responseHeaders),
+                }));
+              }}
             >
               <CookieShortcutTable
                 requestHeaders={activeGroup.requestHeaders}
@@ -348,6 +407,12 @@ export function ModHeaderApp({ surface }: Props) {
                 });
               }}
               onClear={() => updateActiveGroup((group) => ({ ...group, filters: [] }))}
+              onSort={() =>
+                updateActiveGroup((group) => ({
+                  ...group,
+                  filters: sortFilters(group.filters),
+                }))
+              }
             >
               <FilterTable
                 filters={activeGroup.filters}
@@ -376,6 +441,12 @@ export function ModHeaderApp({ surface }: Props) {
                 }));
               }}
               onClear={() => updateActiveGroup((group) => ({ ...group, redirects: [] }))}
+              onSort={() =>
+                updateActiveGroup((group) => ({
+                  ...group,
+                  redirects: sortRedirects(group.redirects),
+                }))
+              }
             >
               <RedirectTable
                 redirects={activeGroup.redirects}
@@ -407,6 +478,12 @@ export function ModHeaderApp({ surface }: Props) {
                 }));
               }}
               onClear={() => updateActiveGroup((group) => ({ ...group, resourceTypes: [] }))}
+              onSort={() =>
+                updateActiveGroup((group) => ({
+                  ...group,
+                  resourceTypes: sortResourceTypes(group.resourceTypes),
+                }))
+              }
             >
               <ResourceTypeGrid
                 resourceTypes={activeGroup.resourceTypes}
@@ -426,6 +503,20 @@ export function ModHeaderApp({ surface }: Props) {
               onChangeTransferText={setTransferText}
               onApplyImport={applyImport}
               onCloseTransfer={() => setTransferMode('idle')}
+              onAddRequestHeader={() => {
+                updateActiveGroup((group) => ({
+                  ...group,
+                  requestHeaders: [...group.requestHeaders, createHeader()],
+                }));
+              }}
+              onAddFilter={() => {
+                void addCurrentHostFilter((filter) => {
+                  updateActiveGroup((group) => ({
+                    ...group,
+                    filters: [...group.filters, filter],
+                  }));
+                });
+              }}
             />
           </div>
         </section>
@@ -482,11 +573,13 @@ type HeaderBarProps = {
   status: 'idle' | 'saving' | 'saved' | 'error';
   ruleCount: number;
   removeDisabled: boolean;
+  undoDisabled: boolean;
   onChangeName: (name: string) => void;
   onToggle: (enabled: boolean) => void;
   onAddGroup: () => void;
   onDuplicate: () => void;
   onRemove: () => void;
+  onUndo: () => void;
 };
 
 function HeaderBar({
@@ -495,11 +588,13 @@ function HeaderBar({
   status,
   ruleCount,
   removeDisabled,
+  undoDisabled,
   onChangeName,
   onToggle,
   onAddGroup,
   onDuplicate,
   onRemove,
+  onUndo,
 }: HeaderBarProps) {
   return (
     <header className="flex h-12 shrink-0 items-center gap-2 bg-header-green px-3 text-white">
@@ -524,6 +619,8 @@ function HeaderBar({
           size="icon"
           variant="ghost"
           className="text-white hover:bg-white/15 hover:text-white max-[480px]:hidden"
+          disabled={undoDisabled}
+          onClick={onUndo}
         >
           <Undo2 aria-hidden="true" data-icon="inline-start" />
         </Button>
@@ -568,6 +665,7 @@ type RuleSectionProps = {
   children: React.ReactNode;
   onToggle: (checked: boolean) => void;
   onAdd: () => void;
+  onSort: () => void;
   onClear: () => void;
 };
 
@@ -578,6 +676,7 @@ function RuleSection({
   children,
   onToggle,
   onAdd,
+  onSort,
   onClear,
 }: RuleSectionProps) {
   const compactBadge = badge.endsWith(' active')
@@ -615,6 +714,7 @@ function RuleSection({
           variant="toolbar"
           size="icon"
           className="size-8"
+          onClick={onSort}
         >
           <ArrowDownAZ aria-hidden="true" data-icon="inline-start" />
         </Button>
@@ -989,6 +1089,8 @@ type ApplyNoticeProps = {
   transferMode: 'idle' | 'export' | 'import';
   transferText: string;
   transferMessage: string;
+  onAddRequestHeader: () => void;
+  onAddFilter: () => void;
   onOpenExport: () => void;
   onOpenImport: () => void;
   onChangeTransferText: (text: string) => void;
@@ -1001,6 +1103,8 @@ function ApplyNotice({
   transferMode,
   transferText,
   transferMessage,
+  onAddRequestHeader,
+  onAddFilter,
   onOpenExport,
   onOpenImport,
   onChangeTransferText,
@@ -1010,11 +1114,11 @@ function ApplyNotice({
   return (
     <div className="flex flex-col gap-3 bg-secondary px-3 py-3 text-sm">
       <div className="flex flex-wrap items-center gap-2">
-        <Button type="button" size="sm">
+        <Button type="button" size="sm" onClick={onAddRequestHeader}>
           <ListPlus aria-hidden="true" data-icon="inline-start" />
           Mod
         </Button>
-        <Button type="button" size="sm">
+        <Button type="button" size="sm" onClick={onAddFilter}>
           <Filter aria-hidden="true" data-icon="inline-start" />
           Filter
         </Button>
@@ -1202,6 +1306,38 @@ function toggleResourceType(
   }
 
   return RESOURCE_TYPES.filter((item) => selected.has(item));
+}
+
+function sortHeaders(headers: RequestHeaderEntry[]): RequestHeaderEntry[] {
+  return [...headers].sort((left, right) => {
+    const nameCompare = compareText(left.name, right.name);
+    if (nameCompare !== 0) return nameCompare;
+
+    const valueCompare = compareText(left.value, right.value);
+    if (valueCompare !== 0) return valueCompare;
+
+    return compareText(left.operation, right.operation);
+  });
+}
+
+function sortFilters(filters: UrlFilter[]): UrlFilter[] {
+  return [...filters].sort((left, right) => compareText(left.pattern, right.pattern));
+}
+
+function sortRedirects(redirects: UrlRedirect[]): UrlRedirect[] {
+  return [...redirects].sort((left, right) => compareText(left.targetUrl, right.targetUrl));
+}
+
+function sortResourceTypes(resourceTypes: ResourceType[]): ResourceType[] {
+  const selected = new Set(resourceTypes);
+  return RESOURCE_TYPES.filter((resourceType) => selected.has(resourceType));
+}
+
+function compareText(left: string, right: string): number {
+  return left.trim().localeCompare(right.trim(), undefined, {
+    numeric: true,
+    sensitivity: 'base',
+  });
 }
 
 async function addCurrentHostFilter(onAdd: (filter: UrlFilter) => void) {

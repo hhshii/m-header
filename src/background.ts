@@ -37,7 +37,7 @@ async function refreshDynamicRules(): Promise<SaveResult> {
   });
 
   await chrome.action.setBadgeText({ text: rules.length ? String(rules.length) : '' });
-  await chrome.action.setBadgeBackgroundColor({ color: '#4f7f2b' });
+  await chrome.action.setBadgeBackgroundColor({ color: '#0f62fe' });
 
   return { ok: true, ruleCount: rules.length };
 }
