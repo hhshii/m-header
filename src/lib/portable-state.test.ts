@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { parsePortableState, stringifyPortableState } from './portable-state';
+import { DEFAULT_RESOURCE_TYPES } from './resource-types';
 import type { HeaderState } from './types';
 
 const state: HeaderState = {
@@ -21,6 +22,7 @@ const state: HeaderState = {
       responseHeaders: [],
       filters: [],
       redirects: [],
+      resourceTypes: DEFAULT_RESOURCE_TYPES,
     },
   ],
 };

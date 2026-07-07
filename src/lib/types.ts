@@ -20,6 +20,23 @@ export type UrlRedirect = {
   targetUrl: string;
 };
 
+export type ResourceType =
+  | 'main_frame'
+  | 'sub_frame'
+  | 'stylesheet'
+  | 'script'
+  | 'image'
+  | 'font'
+  | 'object'
+  | 'xmlhttprequest'
+  | 'ping'
+  | 'csp_report'
+  | 'media'
+  | 'websocket'
+  | 'webtransport'
+  | 'webbundle'
+  | 'other';
+
 export type HeaderGroup = {
   id: string;
   name: string;
@@ -28,6 +45,7 @@ export type HeaderGroup = {
   responseHeaders: RequestHeaderEntry[];
   filters: UrlFilter[];
   redirects: UrlRedirect[];
+  resourceTypes: ResourceType[];
 };
 
 export type HeaderState = {

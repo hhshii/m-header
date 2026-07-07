@@ -1,3 +1,4 @@
+import { DEFAULT_RESOURCE_TYPES } from './resource-types';
 import type { HeaderState } from './types';
 
 export const DEFAULT_STATE: HeaderState = {
@@ -25,6 +26,7 @@ export const DEFAULT_STATE: HeaderState = {
         },
       ],
       redirects: [],
+      resourceTypes: DEFAULT_RESOURCE_TYPES,
     },
   ],
 };

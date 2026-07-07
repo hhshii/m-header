@@ -1,22 +1,10 @@
-import type { HeaderState, RequestHeaderEntry, UrlFilter, UrlRedirect } from './types';
-
-const RESOURCE_TYPES: NonNullable<chrome.declarativeNetRequest.RuleCondition['resourceTypes']> = [
-  'main_frame',
-  'sub_frame',
-  'stylesheet',
-  'script',
-  'image',
-  'font',
-  'object',
-  'xmlhttprequest',
-  'ping',
-  'csp_report',
-  'media',
-  'websocket',
-  'webtransport',
-  'webbundle',
-  'other',
-];
+import type {
+  HeaderState,
+  RequestHeaderEntry,
+  ResourceType,
+  UrlFilter,
+  UrlRedirect,
+} from './types';
 
 export function compileDynamicRules(state: HeaderState): chrome.declarativeNetRequest.Rule[] {
   const rules: chrome.declarativeNetRequest.Rule[] = [];
@@ -24,6 +12,7 @@ export function compileDynamicRules(state: HeaderState): chrome.declarativeNetRe
 
   state.groups.forEach((group, groupIndex) => {
     if (!group.enabled) return;
+    if (group.resourceTypes.length === 0) return;
 
     const filters = group.filters.filter(isUsableFilter);
     const targets = filters.length > 0 ? filters : [undefined];
@@ -35,6 +24,7 @@ export function compileDynamicRules(state: HeaderState): chrome.declarativeNetRe
       groupIndex,
       headers: group.requestHeaders,
       target: 'request',
+      resourceTypes: group.resourceTypes,
     });
     ruleId = rules.length + 1;
 
@@ -45,6 +35,7 @@ export function compileDynamicRules(state: HeaderState): chrome.declarativeNetRe
       groupIndex,
       headers: group.responseHeaders,
       target: 'response',
+      resourceTypes: group.resourceTypes,
     });
     ruleId = rules.length + 1;
 
@@ -54,6 +45,7 @@ export function compileDynamicRules(state: HeaderState): chrome.declarativeNetRe
       ruleId,
       groupIndex,
       redirects: group.redirects,
+      resourceTypes: group.resourceTypes,
     });
     ruleId = rules.length + 1;
   });
@@ -67,6 +59,7 @@ type AppendRedirectRulesOptions = {
   ruleId: number;
   groupIndex: number;
   redirects: UrlRedirect[];
+  resourceTypes: ResourceType[];
 };
 
 function appendRedirectRules({
@@ -75,6 +68,7 @@ function appendRedirectRules({
   ruleId,
   groupIndex,
   redirects,
+  resourceTypes,
 }: AppendRedirectRulesOptions) {
   if (targets.length === 0) return;
 
@@ -89,7 +83,7 @@ function appendRedirectRules({
             url: redirect.targetUrl.trim(),
           },
         },
-        condition: toRuleCondition(filter),
+        condition: toRuleCondition(filter, resourceTypes),
       });
       ruleId += 1;
     });
@@ -114,6 +108,7 @@ type AppendHeaderRulesOptions = {
   groupIndex: number;
   headers: RequestHeaderEntry[];
   target: 'request' | 'response';
+  resourceTypes: ResourceType[];
 };
 
 function appendHeaderRules({
@@ -123,6 +118,7 @@ function appendHeaderRules({
   groupIndex,
   headers,
   target,
+  resourceTypes,
 }: AppendHeaderRulesOptions) {
   headers.filter(isUsableHeader).forEach((header, headerIndex) => {
     targets.forEach((filter) => {
@@ -135,7 +131,7 @@ function appendHeaderRules({
             ? { requestHeaders: [toHeaderModification(header)] }
             : { responseHeaders: [toHeaderModification(header)] }),
         },
-        condition: toRuleCondition(filter),
+        condition: toRuleCondition(filter, resourceTypes),
       });
       ruleId += 1;
     });
@@ -185,9 +181,10 @@ function toHeaderModification(
 
 function toRuleCondition(
   filter: UrlFilter | undefined,
+  resourceTypes: ResourceType[],
 ): chrome.declarativeNetRequest.RuleCondition {
   const condition: chrome.declarativeNetRequest.RuleCondition = {
-    resourceTypes: RESOURCE_TYPES,
+    resourceTypes,
   };
 
   if (filter) {

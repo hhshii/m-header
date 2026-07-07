@@ -24,6 +24,7 @@ import { getCurrentHostRegex } from '@/lib/current-host';
 import { compileDynamicRules } from '@/lib/dnr';
 import { createId } from '@/lib/ids';
 import { parsePortableState, stringifyPortableState } from '@/lib/portable-state';
+import { DEFAULT_RESOURCE_TYPES, RESOURCE_TYPES, resourceTypeLabel } from '@/lib/resource-types';
 import { DEFAULT_STATE } from '@/lib/sample-state';
 import { loadHeaderState, saveHeaderState } from '@/lib/storage';
 import type {
@@ -31,6 +32,7 @@ import type {
   HeaderOperation,
   HeaderState,
   RequestHeaderEntry,
+  ResourceType,
   UrlFilter,
   UrlRedirect,
 } from '@/lib/types';
@@ -112,6 +114,7 @@ export function ModHeaderApp({ surface }: Props) {
       responseHeaders: [],
       filters: [],
       redirects: [],
+      resourceTypes: DEFAULT_RESOURCE_TYPES,
     };
     setState((current) => ({
       activeGroupId: nextGroup.id,
@@ -148,6 +151,7 @@ export function ModHeaderApp({ surface }: Props) {
         ...redirect,
         id: createId('redirect'),
       })),
+      resourceTypes: [...activeGroup.resourceTypes],
     };
     setState((current) => ({
       activeGroupId: copy.id,
@@ -331,6 +335,36 @@ export function ModHeaderApp({ surface }: Props) {
                   (filter) => filter.enabled && filter.pattern.trim(),
                 )}
                 onChange={(redirects) => updateActiveGroup((group) => ({ ...group, redirects }))}
+              />
+            </RuleSection>
+
+            <RuleSection
+              title="Resource types"
+              checked={activeGroup.resourceTypes.length > 0}
+              badge={
+                activeGroup.resourceTypes.length === RESOURCE_TYPES.length
+                  ? 'all'
+                  : `${activeGroup.resourceTypes.length} active`
+              }
+              onToggle={(enabled) => {
+                updateActiveGroup((group) => ({
+                  ...group,
+                  resourceTypes: enabled ? DEFAULT_RESOURCE_TYPES : [],
+                }));
+              }}
+              onAdd={() => {
+                updateActiveGroup((group) => ({
+                  ...group,
+                  resourceTypes: DEFAULT_RESOURCE_TYPES,
+                }));
+              }}
+              onClear={() => updateActiveGroup((group) => ({ ...group, resourceTypes: [] }))}
+            >
+              <ResourceTypeGrid
+                resourceTypes={activeGroup.resourceTypes}
+                onChange={(resourceTypes) =>
+                  updateActiveGroup((group) => ({ ...group, resourceTypes }))
+                }
               />
             </RuleSection>
 
@@ -768,6 +802,35 @@ function RedirectTable({ redirects, hasEnabledFilter, onChange }: RedirectTableP
   );
 }
 
+type ResourceTypeGridProps = {
+  resourceTypes: ResourceType[];
+  onChange: (resourceTypes: ResourceType[]) => void;
+};
+
+function ResourceTypeGrid({ resourceTypes, onChange }: ResourceTypeGridProps) {
+  const selected = new Set(resourceTypes);
+
+  return (
+    <div className="grid grid-cols-3 gap-2 border-t border-border px-11 py-3 text-xs max-[620px]:grid-cols-2 max-[420px]:grid-cols-1">
+      {RESOURCE_TYPES.map((resourceType) => (
+        <label
+          key={resourceType}
+          className="flex min-h-8 items-center gap-2 rounded-sm border border-border px-2 py-1.5"
+        >
+          <Checkbox
+            aria-label={`Enable ${resourceTypeLabel(resourceType)} resource type`}
+            checked={selected.has(resourceType)}
+            onChange={(event) =>
+              onChange(toggleResourceType(resourceTypes, resourceType, event.target.checked))
+            }
+          />
+          <span className="truncate">{resourceTypeLabel(resourceType)}</span>
+        </label>
+      ))}
+    </div>
+  );
+}
+
 type ApplyNoticeProps = {
   ruleCount: number;
   transferMode: 'idle' | 'export' | 'import';
@@ -795,7 +858,7 @@ function ApplyNotice({
     <div className="flex flex-col gap-3 px-3 py-4 text-sm">
       <p className="leading-5 text-muted-foreground">
         Your request and response header modifications are being applied locally to matching
-        traffic. Add a URL filter to limit the active profile to specific hosts, paths, or tabs.
+        traffic. Add URL and resource filters to limit the active profile.
       </p>
       <div className="flex flex-wrap gap-2">
         <Button type="button">
@@ -897,6 +960,22 @@ function countEnabled(headers: RequestHeaderEntry[]): number {
 
 function countEnabledRedirects(redirects: UrlRedirect[]): number {
   return redirects.filter((redirect) => redirect.enabled && redirect.targetUrl.trim()).length;
+}
+
+function toggleResourceType(
+  resourceTypes: ResourceType[],
+  resourceType: ResourceType,
+  enabled: boolean,
+): ResourceType[] {
+  const selected = new Set(resourceTypes);
+
+  if (enabled) {
+    selected.add(resourceType);
+  } else {
+    selected.delete(resourceType);
+  }
+
+  return RESOURCE_TYPES.filter((item) => selected.has(item));
 }
 
 async function addCurrentHostFilter(onAdd: (filter: UrlFilter) => void) {

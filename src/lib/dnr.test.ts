@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { compileDynamicRules, countEnabledHeaders } from './dnr';
+import { DEFAULT_RESOURCE_TYPES } from './resource-types';
 import type { HeaderState } from './types';
 
 describe('compileDynamicRules', () => {
@@ -26,6 +27,7 @@ describe('compileDynamicRules', () => {
             { id: 'f2', enabled: true, pattern: '|https://api.example.test/' },
           ],
           redirects: [],
+          resourceTypes: DEFAULT_RESOURCE_TYPES,
         },
       ],
     };
@@ -62,6 +64,7 @@ describe('compileDynamicRules', () => {
           responseHeaders: [],
           filters: [{ id: 'f1', enabled: false, pattern: '||example.com/' }],
           redirects: [],
+          resourceTypes: DEFAULT_RESOURCE_TYPES,
         },
       ],
     };
@@ -98,6 +101,7 @@ describe('compileDynamicRules', () => {
             },
           ],
           redirects: [],
+          resourceTypes: DEFAULT_RESOURCE_TYPES,
         },
       ],
     };
@@ -124,6 +128,7 @@ describe('compileDynamicRules', () => {
           responseHeaders: [],
           filters: [],
           redirects: [],
+          resourceTypes: DEFAULT_RESOURCE_TYPES,
         },
         {
           id: 'g2',
@@ -135,6 +140,7 @@ describe('compileDynamicRules', () => {
           responseHeaders: [],
           filters: [],
           redirects: [],
+          resourceTypes: DEFAULT_RESOURCE_TYPES,
         },
       ],
     };
@@ -174,6 +180,7 @@ describe('compileDynamicRules', () => {
           ],
           filters: [{ id: 'f1', enabled: true, pattern: '||example.com/' }],
           redirects: [],
+          resourceTypes: DEFAULT_RESOURCE_TYPES,
         },
       ],
     };
@@ -215,6 +222,7 @@ describe('compileDynamicRules', () => {
               targetUrl: '/relative-path',
             },
           ],
+          resourceTypes: DEFAULT_RESOURCE_TYPES,
         },
       ],
     };
@@ -247,6 +255,65 @@ describe('compileDynamicRules', () => {
               targetUrl: 'https://example.org/replacement',
             },
           ],
+          resourceTypes: DEFAULT_RESOURCE_TYPES,
+        },
+      ],
+    };
+
+    expect(compileDynamicRules(state)).toEqual([]);
+  });
+
+  it('limits compiled rules to selected resource types', () => {
+    const state: HeaderState = {
+      activeGroupId: 'g1',
+      groups: [
+        {
+          id: 'g1',
+          name: 'Profile 1',
+          enabled: true,
+          requestHeaders: [
+            {
+              id: 'h1',
+              enabled: true,
+              name: 'X-XHR',
+              value: 'yes',
+              operation: 'set',
+            },
+          ],
+          responseHeaders: [],
+          filters: [],
+          redirects: [],
+          resourceTypes: ['xmlhttprequest'],
+        },
+      ],
+    };
+
+    const [rule] = compileDynamicRules(state);
+
+    expect(rule.condition.resourceTypes).toEqual(['xmlhttprequest']);
+  });
+
+  it('skips groups with no selected resource types', () => {
+    const state: HeaderState = {
+      activeGroupId: 'g1',
+      groups: [
+        {
+          id: 'g1',
+          name: 'Profile 1',
+          enabled: true,
+          requestHeaders: [
+            {
+              id: 'h1',
+              enabled: true,
+              name: 'X-Skip',
+              value: 'yes',
+              operation: 'set',
+            },
+          ],
+          responseHeaders: [],
+          filters: [],
+          redirects: [],
+          resourceTypes: [],
         },
       ],
     };

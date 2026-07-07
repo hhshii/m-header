@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { DEFAULT_RESOURCE_TYPES } from './resource-types';
 import { normalizeHeaderState } from './storage';
 
 describe('normalizeHeaderState', () => {
@@ -34,6 +35,7 @@ describe('normalizeHeaderState', () => {
       },
     ]);
     expect(state.groups[0].responseHeaders).toEqual([]);
+    expect(state.groups[0].resourceTypes).toEqual(DEFAULT_RESOURCE_TYPES);
   });
 
   it('keeps response header entries when loading new local state', () => {
@@ -55,6 +57,8 @@ describe('normalizeHeaderState', () => {
             },
           ],
           filters: [],
+          redirects: [],
+          resourceTypes: ['xmlhttprequest'],
         },
       ],
     });
@@ -68,6 +72,7 @@ describe('normalizeHeaderState', () => {
         operation: 'set',
       },
     ]);
+    expect(state.groups[0].resourceTypes).toEqual(['xmlhttprequest']);
   });
 
   it('keeps local redirect entries when loading new state', () => {
@@ -88,6 +93,7 @@ describe('normalizeHeaderState', () => {
               targetUrl: 'https://example.org/replacement',
             },
           ],
+          resourceTypes: [],
         },
       ],
     });
@@ -99,5 +105,6 @@ describe('normalizeHeaderState', () => {
         targetUrl: 'https://example.org/replacement',
       },
     ]);
+    expect(state.groups[0].resourceTypes).toEqual([]);
   });
 });

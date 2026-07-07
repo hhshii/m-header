@@ -1,4 +1,5 @@
 import { DEFAULT_STATE } from './sample-state';
+import { normalizeResourceTypes } from './resource-types';
 import type { HeaderOperation, HeaderState, SaveResult } from './types';
 
 const STORAGE_KEY = 'mHeaderState';
@@ -78,6 +79,7 @@ export function normalizeHeaderState(value: unknown): HeaderState {
             targetUrl: String(redirect.targetUrl || ''),
           }))
         : [],
+      resourceTypes: normalizeResourceTypes(group.resourceTypes),
     };
   });
 
