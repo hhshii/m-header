@@ -5,16 +5,21 @@ import {
   Download,
   ExternalLink,
   Filter,
+  Folder,
+  Globe2,
   GripVertical,
   ListPlus,
   Plus,
   Redo2,
+  ScrollText,
+  ShieldCheck,
   Trash2,
   Undo2,
   Upload,
   X,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import type { ComponentType, SVGProps } from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
@@ -60,6 +65,7 @@ export function ModHeaderApp({ surface }: Props) {
   const [transferMode, setTransferMode] = useState<'idle' | 'export' | 'import'>('idle');
   const [transferText, setTransferText] = useState('');
   const [transferMessage, setTransferMessage] = useState('');
+  const [actionPickerMode, setActionPickerMode] = useState<'mods' | 'filters' | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -198,6 +204,77 @@ export function ModHeaderApp({ surface }: Props) {
     }));
   }
 
+  function openActionPicker(mode: 'mods' | 'filters' = 'mods') {
+    setActionPickerMode(mode);
+  }
+
+  function closeActionPicker() {
+    setActionPickerMode(null);
+  }
+
+  function addRequestHeader() {
+    updateActiveGroup((group) => ({
+      ...group,
+      requestHeaders: [...group.requestHeaders, createHeader()],
+    }));
+    closeActionPicker();
+  }
+
+  function addResponseHeader() {
+    updateActiveGroup((group) => ({
+      ...group,
+      responseHeaders: [...group.responseHeaders, createHeader()],
+    }));
+    closeActionPicker();
+  }
+
+  function addRedirect() {
+    updateActiveGroup((group) => ({
+      ...group,
+      redirects: [...group.redirects, createRedirect()],
+    }));
+    closeActionPicker();
+  }
+
+  function addCookieHeader() {
+    updateActiveGroup((group) => ({
+      ...group,
+      requestHeaders: upsertNamedHeader(group.requestHeaders, 'Cookie', {
+        enabled: true,
+        operation: 'append',
+      }),
+    }));
+    closeActionPicker();
+  }
+
+  function addSetCookieHeader() {
+    updateActiveGroup((group) => ({
+      ...group,
+      responseHeaders: upsertNamedHeader(group.responseHeaders, 'Set-Cookie', {
+        enabled: true,
+      }),
+    }));
+    closeActionPicker();
+  }
+
+  function addUrlFilter() {
+    void addCurrentHostFilter((filter) => {
+      updateActiveGroup((group) => ({
+        ...group,
+        filters: [...group.filters, filter],
+      }));
+      closeActionPicker();
+    });
+  }
+
+  function addResourceFilter() {
+    updateActiveGroup((group) => ({
+      ...group,
+      resourceTypes: ['main_frame'],
+    }));
+    closeActionPicker();
+  }
+
   function openExportPanel() {
     setTransferText(stringifyPortableState(state));
     setTransferMessage('Export ready');
@@ -231,16 +308,18 @@ export function ModHeaderApp({ surface }: Props) {
   return (
     <main
       className={cn(
-        'flex bg-background text-foreground',
+        'relative flex overflow-hidden bg-background text-foreground',
         surface === 'options'
-          ? 'options-surface min-h-screen justify-center p-6'
+          ? 'options-surface h-screen justify-center p-4'
           : 'h-[640px] w-[540px]',
       )}
     >
       <div
         className={cn(
           'flex overflow-hidden border border-border bg-background',
-          surface === 'options' ? 'h-[760px] w-full max-w-5xl' : 'h-full w-full border-0',
+          surface === 'options'
+            ? 'h-[calc(100vh-2rem)] w-full max-w-5xl'
+            : 'h-full w-full border-0',
         )}
       >
         <ProfileRail
@@ -257,7 +336,7 @@ export function ModHeaderApp({ surface }: Props) {
             ruleCount={lastRuleCount || localRuleCount}
             onChangeName={(name) => updateActiveGroup((group) => ({ ...group, name }))}
             onToggle={(enabled) => updateActiveGroup((group) => ({ ...group, enabled }))}
-            onAddGroup={addGroup}
+            onOpenActionPicker={() => openActionPicker('mods')}
             onDuplicate={duplicateActiveGroup}
             onRemove={removeActiveGroup}
             onUndo={undoLastChange}
@@ -265,233 +344,256 @@ export function ModHeaderApp({ surface }: Props) {
             removeDisabled={state.groups.length === 1}
           />
 
-          <div className="min-h-0 flex-1 overflow-auto">
-            <RuleSection
-              title="Request headers"
-              checked={activeGroup.requestHeaders.some((header) => header.enabled)}
-              badge={`${countEnabled(activeGroup.requestHeaders)} active`}
-              onToggle={(enabled) => {
-                updateActiveGroup((group) => ({
-                  ...group,
-                  requestHeaders: group.requestHeaders.map((header) => ({ ...header, enabled })),
-                }));
-              }}
-              onAdd={() => {
-                updateActiveGroup((group) => ({
-                  ...group,
-                  requestHeaders: [...group.requestHeaders, createHeader()],
-                }));
-              }}
-              onClear={() => updateActiveGroup((group) => ({ ...group, requestHeaders: [] }))}
-              onSort={() =>
-                updateActiveGroup((group) => ({
-                  ...group,
-                  requestHeaders: sortHeaders(group.requestHeaders),
-                }))
-              }
-            >
-              <HeaderTable
-                addLabel="Add request header"
-                headers={activeGroup.requestHeaders}
-                onChange={(requestHeaders) =>
-                  updateActiveGroup((group) => ({ ...group, requestHeaders }))
-                }
-              />
-            </RuleSection>
-
-            <RuleSection
-              title="Response headers"
-              checked={activeGroup.responseHeaders.some((header) => header.enabled)}
-              badge={`${countEnabled(activeGroup.responseHeaders)} active`}
-              onToggle={(enabled) => {
-                updateActiveGroup((group) => ({
-                  ...group,
-                  responseHeaders: group.responseHeaders.map((header) => ({ ...header, enabled })),
-                }));
-              }}
-              onAdd={() => {
-                updateActiveGroup((group) => ({
-                  ...group,
-                  responseHeaders: [...group.responseHeaders, createHeader()],
-                }));
-              }}
-              onClear={() => updateActiveGroup((group) => ({ ...group, responseHeaders: [] }))}
-              onSort={() =>
-                updateActiveGroup((group) => ({
-                  ...group,
-                  responseHeaders: sortHeaders(group.responseHeaders),
-                }))
-              }
-            >
-              <HeaderTable
-                addLabel="Add response header"
-                headers={activeGroup.responseHeaders}
-                onChange={(responseHeaders) =>
-                  updateActiveGroup((group) => ({ ...group, responseHeaders }))
-                }
-              />
-            </RuleSection>
-
-            <RuleSection
-              title="Cookie headers"
-              checked={hasEnabledCookieHeaders(activeGroup)}
-              badge={`${countCookieHeaders(activeGroup)} active`}
-              onToggle={(enabled) => {
-                updateActiveGroup((group) => ({
-                  ...group,
-                  requestHeaders: group.requestHeaders.map((header) =>
-                    isRequestCookieHeader(header) ? { ...header, enabled } : header,
-                  ),
-                  responseHeaders: group.responseHeaders.map((header) =>
-                    isResponseSetCookieHeader(header) ? { ...header, enabled } : header,
-                  ),
-                }));
-              }}
-              onAdd={() => {
-                updateActiveGroup((group) => ({
-                  ...group,
-                  requestHeaders: upsertNamedHeader(group.requestHeaders, 'Cookie', {
-                    enabled: true,
-                  }),
-                }));
-              }}
-              onClear={() => {
-                updateActiveGroup((group) => ({
-                  ...group,
-                  requestHeaders: group.requestHeaders.filter(
-                    (header) => !isRequestCookieHeader(header),
-                  ),
-                  responseHeaders: group.responseHeaders.filter(
-                    (header) => !isResponseSetCookieHeader(header),
-                  ),
-                }));
-              }}
-              onSort={() => {
-                updateActiveGroup((group) => ({
-                  ...group,
-                  requestHeaders: sortHeaders(group.requestHeaders),
-                  responseHeaders: sortHeaders(group.responseHeaders),
-                }));
-              }}
-            >
-              <CookieShortcutTable
-                requestHeaders={activeGroup.requestHeaders}
-                responseHeaders={activeGroup.responseHeaders}
-                onChangeRequestHeaders={(requestHeaders) =>
-                  updateActiveGroup((group) => ({ ...group, requestHeaders }))
-                }
-                onChangeResponseHeaders={(responseHeaders) =>
-                  updateActiveGroup((group) => ({ ...group, responseHeaders }))
-                }
-              />
-            </RuleSection>
-
-            <RuleSection
-              title="URL filters"
-              checked={activeGroup.filters.some((filter) => filter.enabled)}
-              badge={
-                activeGroup.filters.some((filter) => filter.enabled) ? 'limited' : 'all requests'
-              }
-              onToggle={(enabled) => {
-                updateActiveGroup((group) => ({
-                  ...group,
-                  filters: group.filters.map((filter) => ({ ...filter, enabled })),
-                }));
-              }}
-              onAdd={() => {
-                void addCurrentHostFilter((filter) => {
+          <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
+            {activeGroup.requestHeaders.length > 0 ? (
+              <RuleSection
+                title="Request headers"
+                checked={activeGroup.requestHeaders.some((header) => header.enabled)}
+                badge={`${countEnabled(activeGroup.requestHeaders)} active`}
+                onToggle={(enabled) => {
                   updateActiveGroup((group) => ({
                     ...group,
-                    filters: [...group.filters, filter],
+                    requestHeaders: group.requestHeaders.map((header) => ({
+                      ...header,
+                      enabled,
+                    })),
                   }));
-                });
-              }}
-              onClear={() => updateActiveGroup((group) => ({ ...group, filters: [] }))}
-              onSort={() =>
-                updateActiveGroup((group) => ({
-                  ...group,
-                  filters: sortFilters(group.filters),
-                }))
-              }
-            >
-              <FilterTable
-                filters={activeGroup.filters}
-                onChange={(filters) => updateActiveGroup((group) => ({ ...group, filters }))}
-              />
-            </RuleSection>
-
-            <RuleSection
-              title="URL redirects"
-              checked={activeGroup.redirects.some((redirect) => redirect.enabled)}
-              badge={
-                activeGroup.filters.some((filter) => filter.enabled && filter.pattern.trim())
-                  ? `${countEnabledRedirects(activeGroup.redirects)} active`
-                  : 'needs filter'
-              }
-              onToggle={(enabled) => {
-                updateActiveGroup((group) => ({
-                  ...group,
-                  redirects: group.redirects.map((redirect) => ({ ...redirect, enabled })),
-                }));
-              }}
-              onAdd={() => {
-                updateActiveGroup((group) => ({
-                  ...group,
-                  redirects: [...group.redirects, createRedirect()],
-                }));
-              }}
-              onClear={() => updateActiveGroup((group) => ({ ...group, redirects: [] }))}
-              onSort={() =>
-                updateActiveGroup((group) => ({
-                  ...group,
-                  redirects: sortRedirects(group.redirects),
-                }))
-              }
-            >
-              <RedirectTable
-                redirects={activeGroup.redirects}
-                hasEnabledFilter={activeGroup.filters.some(
-                  (filter) => filter.enabled && filter.pattern.trim(),
-                )}
-                onChange={(redirects) => updateActiveGroup((group) => ({ ...group, redirects }))}
-              />
-            </RuleSection>
-
-            <RuleSection
-              title="Resource types"
-              checked={activeGroup.resourceTypes.length > 0}
-              badge={
-                activeGroup.resourceTypes.length === RESOURCE_TYPES.length
-                  ? 'all'
-                  : `${activeGroup.resourceTypes.length} active`
-              }
-              onToggle={(enabled) => {
-                updateActiveGroup((group) => ({
-                  ...group,
-                  resourceTypes: enabled ? DEFAULT_RESOURCE_TYPES : [],
-                }));
-              }}
-              onAdd={() => {
-                updateActiveGroup((group) => ({
-                  ...group,
-                  resourceTypes: DEFAULT_RESOURCE_TYPES,
-                }));
-              }}
-              onClear={() => updateActiveGroup((group) => ({ ...group, resourceTypes: [] }))}
-              onSort={() =>
-                updateActiveGroup((group) => ({
-                  ...group,
-                  resourceTypes: sortResourceTypes(group.resourceTypes),
-                }))
-              }
-            >
-              <ResourceTypeGrid
-                resourceTypes={activeGroup.resourceTypes}
-                onChange={(resourceTypes) =>
-                  updateActiveGroup((group) => ({ ...group, resourceTypes }))
+                }}
+                onAdd={() => {
+                  updateActiveGroup((group) => ({
+                    ...group,
+                    requestHeaders: [...group.requestHeaders, createHeader()],
+                  }));
+                }}
+                onClear={() => updateActiveGroup((group) => ({ ...group, requestHeaders: [] }))}
+                onSort={() =>
+                  updateActiveGroup((group) => ({
+                    ...group,
+                    requestHeaders: sortHeaders(group.requestHeaders),
+                  }))
                 }
-              />
-            </RuleSection>
+              >
+                <HeaderTable
+                  addLabel="Add request header"
+                  headers={activeGroup.requestHeaders}
+                  onChange={(requestHeaders) =>
+                    updateActiveGroup((group) => ({ ...group, requestHeaders }))
+                  }
+                />
+              </RuleSection>
+            ) : null}
+
+            {activeGroup.responseHeaders.length > 0 ? (
+              <RuleSection
+                title="Response headers"
+                checked={activeGroup.responseHeaders.some((header) => header.enabled)}
+                badge={`${countEnabled(activeGroup.responseHeaders)} active`}
+                onToggle={(enabled) => {
+                  updateActiveGroup((group) => ({
+                    ...group,
+                    responseHeaders: group.responseHeaders.map((header) => ({
+                      ...header,
+                      enabled,
+                    })),
+                  }));
+                }}
+                onAdd={() => {
+                  updateActiveGroup((group) => ({
+                    ...group,
+                    responseHeaders: [...group.responseHeaders, createHeader()],
+                  }));
+                }}
+                onClear={() => updateActiveGroup((group) => ({ ...group, responseHeaders: [] }))}
+                onSort={() =>
+                  updateActiveGroup((group) => ({
+                    ...group,
+                    responseHeaders: sortHeaders(group.responseHeaders),
+                  }))
+                }
+              >
+                <HeaderTable
+                  addLabel="Add response header"
+                  headers={activeGroup.responseHeaders}
+                  onChange={(responseHeaders) =>
+                    updateActiveGroup((group) => ({ ...group, responseHeaders }))
+                  }
+                />
+              </RuleSection>
+            ) : null}
+
+            {hasCookieHeaders(activeGroup) ? (
+              <RuleSection
+                title="Cookie headers"
+                checked={hasEnabledCookieHeaders(activeGroup)}
+                badge={`${countCookieHeaders(activeGroup)} active`}
+                onToggle={(enabled) => {
+                  updateActiveGroup((group) => ({
+                    ...group,
+                    requestHeaders: group.requestHeaders.map((header) =>
+                      isRequestCookieHeader(header) ? { ...header, enabled } : header,
+                    ),
+                    responseHeaders: group.responseHeaders.map((header) =>
+                      isResponseSetCookieHeader(header) ? { ...header, enabled } : header,
+                    ),
+                  }));
+                }}
+                onAdd={() => {
+                  updateActiveGroup((group) => ({
+                    ...group,
+                    requestHeaders: upsertNamedHeader(group.requestHeaders, 'Cookie', {
+                      enabled: true,
+                    }),
+                  }));
+                }}
+                onClear={() => {
+                  updateActiveGroup((group) => ({
+                    ...group,
+                    requestHeaders: group.requestHeaders.filter(
+                      (header) => !isRequestCookieHeader(header),
+                    ),
+                    responseHeaders: group.responseHeaders.filter(
+                      (header) => !isResponseSetCookieHeader(header),
+                    ),
+                  }));
+                }}
+                onSort={() => {
+                  updateActiveGroup((group) => ({
+                    ...group,
+                    requestHeaders: sortHeaders(group.requestHeaders),
+                    responseHeaders: sortHeaders(group.responseHeaders),
+                  }));
+                }}
+              >
+                <CookieShortcutTable
+                  requestHeaders={activeGroup.requestHeaders}
+                  responseHeaders={activeGroup.responseHeaders}
+                  onChangeRequestHeaders={(requestHeaders) =>
+                    updateActiveGroup((group) => ({ ...group, requestHeaders }))
+                  }
+                  onChangeResponseHeaders={(responseHeaders) =>
+                    updateActiveGroup((group) => ({ ...group, responseHeaders }))
+                  }
+                />
+              </RuleSection>
+            ) : null}
+
+            {activeGroup.filters.length > 0 ? (
+              <RuleSection
+                title="URL filters"
+                checked={activeGroup.filters.some((filter) => filter.enabled)}
+                badge={
+                  activeGroup.filters.some((filter) => filter.enabled) ? 'limited' : 'all requests'
+                }
+                onToggle={(enabled) => {
+                  updateActiveGroup((group) => ({
+                    ...group,
+                    filters: group.filters.map((filter) => ({ ...filter, enabled })),
+                  }));
+                }}
+                onAdd={() => {
+                  void addCurrentHostFilter((filter) => {
+                    updateActiveGroup((group) => ({
+                      ...group,
+                      filters: [...group.filters, filter],
+                    }));
+                  });
+                }}
+                onClear={() => updateActiveGroup((group) => ({ ...group, filters: [] }))}
+                onSort={() =>
+                  updateActiveGroup((group) => ({
+                    ...group,
+                    filters: sortFilters(group.filters),
+                  }))
+                }
+              >
+                <FilterTable
+                  filters={activeGroup.filters}
+                  onChange={(filters) => updateActiveGroup((group) => ({ ...group, filters }))}
+                />
+              </RuleSection>
+            ) : null}
+
+            {activeGroup.redirects.length > 0 ? (
+              <RuleSection
+                title="URL redirects"
+                checked={activeGroup.redirects.some((redirect) => redirect.enabled)}
+                badge={
+                  activeGroup.filters.some((filter) => filter.enabled && filter.pattern.trim())
+                    ? `${countEnabledRedirects(activeGroup.redirects)} active`
+                    : 'needs filter'
+                }
+                onToggle={(enabled) => {
+                  updateActiveGroup((group) => ({
+                    ...group,
+                    redirects: group.redirects.map((redirect) => ({ ...redirect, enabled })),
+                  }));
+                }}
+                onAdd={() => {
+                  updateActiveGroup((group) => ({
+                    ...group,
+                    redirects: [...group.redirects, createRedirect()],
+                  }));
+                }}
+                onClear={() => updateActiveGroup((group) => ({ ...group, redirects: [] }))}
+                onSort={() =>
+                  updateActiveGroup((group) => ({
+                    ...group,
+                    redirects: sortRedirects(group.redirects),
+                  }))
+                }
+              >
+                <RedirectTable
+                  redirects={activeGroup.redirects}
+                  hasEnabledFilter={activeGroup.filters.some(
+                    (filter) => filter.enabled && filter.pattern.trim(),
+                  )}
+                  onChange={(redirects) => updateActiveGroup((group) => ({ ...group, redirects }))}
+                />
+              </RuleSection>
+            ) : null}
+
+            {isResourceFilterVisible(activeGroup.resourceTypes) ? (
+              <RuleSection
+                title="Resource types"
+                checked={activeGroup.resourceTypes.length > 0}
+                badge={
+                  activeGroup.resourceTypes.length === RESOURCE_TYPES.length
+                    ? 'all'
+                    : `${activeGroup.resourceTypes.length} active`
+                }
+                onToggle={(enabled) => {
+                  updateActiveGroup((group) => ({
+                    ...group,
+                    resourceTypes: enabled ? DEFAULT_RESOURCE_TYPES : [],
+                  }));
+                }}
+                onAdd={() => {
+                  updateActiveGroup((group) => ({
+                    ...group,
+                    resourceTypes: ['main_frame'],
+                  }));
+                }}
+                onClear={() =>
+                  updateActiveGroup((group) => ({
+                    ...group,
+                    resourceTypes: DEFAULT_RESOURCE_TYPES,
+                  }))
+                }
+                onSort={() =>
+                  updateActiveGroup((group) => ({
+                    ...group,
+                    resourceTypes: sortResourceTypes(group.resourceTypes),
+                  }))
+                }
+              >
+                <ResourceTypeGrid
+                  resourceTypes={activeGroup.resourceTypes}
+                  onChange={(resourceTypes) =>
+                    updateActiveGroup((group) => ({ ...group, resourceTypes }))
+                  }
+                />
+              </RuleSection>
+            ) : null}
 
             <ApplyNotice
               ruleCount={localRuleCount}
@@ -503,24 +605,26 @@ export function ModHeaderApp({ surface }: Props) {
               onChangeTransferText={setTransferText}
               onApplyImport={applyImport}
               onCloseTransfer={() => setTransferMode('idle')}
-              onAddRequestHeader={() => {
-                updateActiveGroup((group) => ({
-                  ...group,
-                  requestHeaders: [...group.requestHeaders, createHeader()],
-                }));
-              }}
-              onAddFilter={() => {
-                void addCurrentHostFilter((filter) => {
-                  updateActiveGroup((group) => ({
-                    ...group,
-                    filters: [...group.filters, filter],
-                  }));
-                });
-              }}
+              onAddRequestHeader={addRequestHeader}
+              onAddFilter={addUrlFilter}
             />
           </div>
         </section>
       </div>
+      {actionPickerMode ? (
+        <ActionPicker
+          mode={actionPickerMode}
+          onModeChange={setActionPickerMode}
+          onClose={closeActionPicker}
+          onAddRequestHeader={addRequestHeader}
+          onAddResponseHeader={addResponseHeader}
+          onAddRedirect={addRedirect}
+          onAddCookie={addCookieHeader}
+          onAddSetCookie={addSetCookieHeader}
+          onAddUrlFilter={addUrlFilter}
+          onAddResourceFilter={addResourceFilter}
+        />
+      ) : null}
     </main>
   );
 }
@@ -534,25 +638,28 @@ type ProfileRailProps = {
 
 function ProfileRail({ groups, activeGroupId, onSelect, onAdd }: ProfileRailProps) {
   return (
-    <aside className="flex w-16 shrink-0 flex-col border-r border-border bg-secondary max-[480px]:w-14">
-      <button
+    <aside className="flex w-14 shrink-0 flex-col border-r border-border bg-secondary max-[480px]:w-12">
+      <Button
         aria-label="Add profile"
-        className="flex h-12 items-center justify-center border-b border-border text-header-blue transition-colors hover:bg-accent"
+        className="h-11 rounded-none border-b border-border text-header-blue"
+        size="icon"
         type="button"
+        variant="ghost"
         onClick={onAdd}
       >
         <Plus aria-hidden="true" className="size-5" />
-      </button>
-      <div className="flex flex-col gap-1.5 p-2">
+      </Button>
+      <div className="flex flex-col gap-1 p-1.5">
         {groups.map((group, index) => (
-          <button
+          <Button
             key={group.id}
             className={cn(
-              'relative flex h-11 flex-col items-center justify-center gap-0.5 border text-xs transition-colors',
+              'relative h-10 flex-col gap-0.5 rounded-md border p-0 text-xs',
               group.id === activeGroupId
                 ? 'border-primary bg-primary text-primary-foreground'
                 : 'border-border bg-background text-muted-foreground hover:bg-accent hover:text-accent-foreground',
             )}
+            variant="ghost"
             type="button"
             onClick={() => onSelect(group.id)}
           >
@@ -560,7 +667,7 @@ function ProfileRail({ groups, activeGroupId, onSelect, onAdd }: ProfileRailProp
             <span className="max-w-[50px] truncate text-[10px] leading-none">
               {group.enabled ? 'on' : 'off'}
             </span>
-          </button>
+          </Button>
         ))}
       </div>
     </aside>
@@ -576,7 +683,7 @@ type HeaderBarProps = {
   undoDisabled: boolean;
   onChangeName: (name: string) => void;
   onToggle: (enabled: boolean) => void;
-  onAddGroup: () => void;
+  onOpenActionPicker: () => void;
   onDuplicate: () => void;
   onRemove: () => void;
   onUndo: () => void;
@@ -591,13 +698,13 @@ function HeaderBar({
   undoDisabled,
   onChangeName,
   onToggle,
-  onAddGroup,
+  onOpenActionPicker,
   onDuplicate,
   onRemove,
   onUndo,
 }: HeaderBarProps) {
   return (
-    <header className="flex h-12 shrink-0 items-center gap-2 bg-header-green px-3 text-white">
+    <header className="flex h-11 shrink-0 items-center gap-2 bg-header-green px-3 text-white">
       <span className="flex size-8 shrink-0 items-center justify-center border border-white/70 text-base font-semibold">
         {groupNumber}
       </span>
@@ -625,12 +732,12 @@ function HeaderBar({
           <Undo2 aria-hidden="true" data-icon="inline-start" />
         </Button>
         <Button
-          data-testid="header-add-group"
-          aria-label="Add group"
+          data-testid="open-action-picker"
+          aria-label="Add configuration"
           size="icon"
           variant="ghost"
           className="text-white hover:bg-white/15 hover:text-white"
-          onClick={onAddGroup}
+          onClick={onOpenActionPicker}
         >
           <Plus aria-hidden="true" data-icon="inline-start" />
         </Button>
@@ -687,7 +794,7 @@ function RuleSection({
 
   return (
     <section className="border-b border-border">
-      <div className="flex h-10 items-center gap-2 bg-secondary px-3 max-[480px]:h-auto max-[480px]:min-h-10 max-[480px]:flex-wrap max-[480px]:py-1.5">
+      <div className="flex h-9 items-center gap-2 bg-secondary px-3 max-[480px]:h-auto max-[480px]:min-h-9 max-[480px]:flex-wrap max-[480px]:py-1.5">
         <Checkbox
           aria-label={`Enable ${title}`}
           checked={checked}
@@ -703,7 +810,7 @@ function RuleSection({
           type="button"
           variant="toolbar"
           size="icon"
-          className="size-8"
+          className="size-7"
           onClick={onAdd}
         >
           <Plus aria-hidden="true" data-icon="inline-start" />
@@ -713,7 +820,7 @@ function RuleSection({
           type="button"
           variant="toolbar"
           size="icon"
-          className="size-8"
+          className="size-7"
           onClick={onSort}
         >
           <ArrowDownAZ aria-hidden="true" data-icon="inline-start" />
@@ -724,7 +831,7 @@ function RuleSection({
           type="button"
           variant="toolbar"
           size="icon"
-          className="size-8 text-destructive"
+          className="size-7 text-destructive"
           onClick={onClear}
         >
           <Trash2 aria-hidden="true" data-icon="inline-start" />
@@ -732,6 +839,212 @@ function RuleSection({
       </div>
       {children}
     </section>
+  );
+}
+
+type ActionPickerProps = {
+  mode: 'mods' | 'filters';
+  onModeChange: (mode: 'mods' | 'filters') => void;
+  onClose: () => void;
+  onAddRequestHeader: () => void;
+  onAddResponseHeader: () => void;
+  onAddRedirect: () => void;
+  onAddCookie: () => void;
+  onAddSetCookie: () => void;
+  onAddUrlFilter: () => void;
+  onAddResourceFilter: () => void;
+};
+
+function ActionPicker({
+  mode,
+  onModeChange,
+  onClose,
+  onAddRequestHeader,
+  onAddResponseHeader,
+  onAddRedirect,
+  onAddCookie,
+  onAddSetCookie,
+  onAddUrlFilter,
+  onAddResourceFilter,
+}: ActionPickerProps) {
+  return (
+    <div
+      className="absolute inset-0 z-10 flex bg-background/95 backdrop-blur-sm"
+      data-testid="action-picker"
+    >
+      <div className="flex min-w-0 flex-1 flex-col">
+        <div className="grid h-12 shrink-0 grid-cols-2 border-b border-border">
+          <Button
+            type="button"
+            variant="ghost"
+            className={cn(
+              'h-full rounded-none border-b-2 text-xs uppercase tracking-[0.24em] text-muted-foreground',
+              mode === 'mods'
+                ? 'border-primary bg-secondary text-primary'
+                : 'border-transparent hover:bg-secondary',
+            )}
+            onClick={() => onModeChange('mods')}
+          >
+            Mods
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            className={cn(
+              'h-full rounded-none border-b-2 text-xs uppercase tracking-[0.24em] text-muted-foreground',
+              mode === 'filters'
+                ? 'border-primary bg-secondary text-primary'
+                : 'border-transparent hover:bg-secondary',
+            )}
+            onClick={() => onModeChange('filters')}
+          >
+            Filters
+          </Button>
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
+          {mode === 'mods' ? (
+            <ActionList>
+              <ActionItem
+                icon={ScrollText}
+                title="Request header"
+                description="Add, modify, or delete request header"
+                popular
+                onSelect={onAddRequestHeader}
+              />
+              <ActionItem
+                icon={ScrollText}
+                title="Response header"
+                description="Add, modify, or delete response header"
+                popular
+                onSelect={onAddResponseHeader}
+              />
+              <ActionItem
+                icon={ExternalLink}
+                title="Redirect URL"
+                description="Redirect matching URLs to other URLs"
+                onSelect={onAddRedirect}
+              />
+              <ActionItem
+                icon={ShieldCheck}
+                title="Content-Security-Policy"
+                description="Edit and test Content-Security-Policy response header"
+                disabled
+              />
+              <ActionItem
+                icon={Cookie}
+                title="Cookie request header append"
+                description="Append individual cookies in Cookie request header"
+                onSelect={onAddCookie}
+              />
+              <ActionItem
+                icon={Cookie}
+                title="Set-Cookie response"
+                description="Modify individual cookies in Set-Cookie response header"
+                onSelect={onAddSetCookie}
+              />
+            </ActionList>
+          ) : (
+            <ActionList>
+              <ActionItem
+                icon={Folder}
+                title="Tab filter"
+                description="Restrict to the selected tabs"
+                popular
+                disabled
+              />
+              <ActionItem
+                icon={Globe2}
+                title="Request URL filter"
+                description="Restrict to request URLs that match a URL regex"
+                popular
+                onSelect={onAddUrlFilter}
+              />
+              <ActionItem
+                icon={Filter}
+                title="Request domain filter"
+                description="Restrict requests to the specified domains"
+                disabled
+              />
+              <ActionItem
+                icon={Folder}
+                title="Tab group filter"
+                description="Restrict to the selected tab group"
+                disabled
+              />
+              <ActionItem
+                icon={Filter}
+                title="Resource filter"
+                description="Restrict to the matching resource type"
+                onSelect={onAddResourceFilter}
+              />
+              <ActionItem
+                icon={Globe2}
+                title="Exclude request domain filter"
+                description="Deactivate when request domain matches a domain"
+                disabled
+              />
+            </ActionList>
+          )}
+        </div>
+      </div>
+      <Button
+        aria-label="Close configuration picker"
+        className="h-12 w-14 shrink-0 text-muted-foreground hover:text-foreground"
+        size="icon"
+        type="button"
+        variant="ghost"
+        onClick={onClose}
+      >
+        <X aria-hidden="true" data-icon="inline-start" />
+      </Button>
+    </div>
+  );
+}
+
+function ActionList({ children }: { children: React.ReactNode }) {
+  return <div className="flex flex-col gap-1">{children}</div>;
+}
+
+type ActionItemProps = {
+  icon: ComponentType<SVGProps<SVGSVGElement>>;
+  title: string;
+  description: string;
+  popular?: boolean;
+  disabled?: boolean;
+  onSelect?: () => void;
+};
+
+function ActionItem({
+  icon: Icon,
+  title,
+  description,
+  popular = false,
+  disabled = false,
+  onSelect,
+}: ActionItemProps) {
+  return (
+    <Button
+      className="h-auto justify-start gap-3 rounded-md px-3 py-2.5 text-left disabled:opacity-35"
+      disabled={disabled}
+      type="button"
+      variant="ghost"
+      onClick={onSelect}
+    >
+      <Icon aria-hidden={true} className="size-6 shrink-0 text-foreground" />
+      <span className="min-w-0 flex-1">
+        <span className="flex items-center gap-2 text-[15px] font-medium leading-5 text-foreground">
+          <span className="truncate">{title}</span>
+          {popular ? (
+            <Badge className="h-5 rounded-full bg-red-600 px-2 text-[10px] uppercase text-white">
+              Popular
+            </Badge>
+          ) : null}
+        </span>
+        <span className="block truncate text-xs font-normal leading-5 text-muted-foreground">
+          {description}
+        </span>
+      </span>
+    </Button>
   );
 }
 
@@ -744,20 +1057,21 @@ type HeaderTableProps = {
 function HeaderTable({ addLabel, headers, onChange }: HeaderTableProps) {
   if (headers.length === 0) {
     return (
-      <button
+      <Button
         type="button"
-        className="flex h-12 w-full items-center gap-2 border-t border-border px-11 text-left text-sm font-medium text-header-blue hover:bg-accent"
+        className="h-10 w-full justify-start rounded-none border-t border-border px-11 text-header-blue"
+        variant="ghost"
         onClick={() => onChange([createHeader()])}
       >
-        <Plus aria-hidden="true" className="size-5" />
+        <Plus aria-hidden="true" data-icon="inline-start" />
         {addLabel}
-      </button>
+      </Button>
     );
   }
 
   return (
     <div className="border-t border-border">
-      <div className="grid h-8 grid-cols-[32px_minmax(0,1fr)_92px_minmax(0,1.2fr)_32px] items-center gap-2 border-b border-border bg-secondary/70 px-3 text-xs font-medium text-muted-foreground max-[480px]:hidden">
+      <div className="grid h-7 grid-cols-[28px_minmax(0,1fr)_86px_minmax(0,1.2fr)_28px] items-center gap-2 border-b border-border bg-secondary/70 px-3 text-xs font-medium text-muted-foreground max-[420px]:hidden">
         <span />
         <span>Name</span>
         <span>Op</span>
@@ -767,7 +1081,7 @@ function HeaderTable({ addLabel, headers, onChange }: HeaderTableProps) {
       {headers.map((header) => (
         <div
           key={header.id}
-          className="grid min-h-11 grid-cols-[32px_minmax(0,1fr)_92px_minmax(0,1.2fr)_32px] items-center gap-2 border-b border-border px-3 last:border-b-0 max-[480px]:grid-cols-[32px_minmax(0,1fr)_32px] max-[480px]:gap-y-1 max-[480px]:py-2"
+          className="grid min-h-10 grid-cols-[28px_minmax(0,1fr)_86px_minmax(0,1.2fr)_28px] items-center gap-2 border-b border-border px-3 last:border-b-0 max-[420px]:grid-cols-[28px_minmax(0,1fr)_28px] max-[420px]:gap-y-1 max-[420px]:py-2"
         >
           <Checkbox
             aria-label="Enable header"
@@ -786,7 +1100,7 @@ function HeaderTable({ addLabel, headers, onChange }: HeaderTableProps) {
           />
           <Select
             aria-label="Header operation"
-            className="max-[480px]:col-start-2 max-[480px]:row-start-2"
+            className="max-[420px]:col-start-2 max-[420px]:row-start-2"
             value={header.operation}
             onChange={(event) =>
               patchHeader(
@@ -803,7 +1117,7 @@ function HeaderTable({ addLabel, headers, onChange }: HeaderTableProps) {
           </Select>
           <Input
             aria-label="Header value"
-            className="max-[480px]:col-start-2 max-[480px]:row-start-3"
+            className="max-[420px]:col-start-2 max-[420px]:row-start-3"
             placeholder={header.operation === 'remove' ? 'No value needed' : 'Value'}
             value={header.value}
             disabled={header.operation === 'remove'}
@@ -816,7 +1130,7 @@ function HeaderTable({ addLabel, headers, onChange }: HeaderTableProps) {
             type="button"
             size="icon"
             variant="ghost"
-            className="size-8 text-destructive max-[480px]:col-start-3 max-[480px]:row-start-1"
+            className="size-7 text-destructive max-[420px]:col-start-3 max-[420px]:row-start-1"
             onClick={() => onChange(headers.filter((item) => item.id !== header.id))}
           >
             <Trash2 aria-hidden="true" data-icon="inline-start" />
@@ -889,7 +1203,7 @@ function CookieShortcutRow({
   const operation = header?.operation || 'set';
 
   return (
-    <div className="grid min-h-11 grid-cols-[32px_148px_92px_minmax(0,1fr)_32px] items-center gap-2 border-b border-border px-3 last:border-b-0 max-[560px]:grid-cols-[32px_minmax(0,1fr)_32px] max-[560px]:gap-y-1 max-[560px]:py-2">
+    <div className="grid min-h-10 grid-cols-[28px_104px_86px_minmax(0,1fr)_28px] items-center gap-2 border-b border-border px-3 last:border-b-0 max-[420px]:grid-cols-[28px_minmax(0,1fr)_28px] max-[420px]:gap-y-1 max-[420px]:py-2">
       <Checkbox
         aria-label={`Enable ${label}`}
         checked={header?.enabled || false}
@@ -901,7 +1215,7 @@ function CookieShortcutRow({
       </span>
       <Select
         aria-label={`${label} operation`}
-        className="max-[560px]:col-start-2 max-[560px]:row-start-2"
+        className="max-[420px]:col-start-2 max-[420px]:row-start-2"
         value={operation}
         onChange={(event) => onChange({ operation: event.target.value as HeaderOperation })}
       >
@@ -911,7 +1225,7 @@ function CookieShortcutRow({
       </Select>
       <Input
         aria-label={`${label} value`}
-        className="max-[560px]:col-start-2 max-[560px]:row-start-3"
+        className="max-[420px]:col-start-2 max-[420px]:row-start-3"
         placeholder={operation === 'remove' ? headerName : placeholder}
         value={header?.value || ''}
         disabled={operation === 'remove'}
@@ -922,7 +1236,7 @@ function CookieShortcutRow({
         type="button"
         size="icon"
         variant="ghost"
-        className="size-8 text-destructive max-[560px]:col-start-3 max-[560px]:row-start-1"
+        className="size-7 text-destructive max-[420px]:col-start-3 max-[420px]:row-start-1"
         disabled={!header}
         onClick={onDelete}
       >
@@ -940,16 +1254,17 @@ type FilterTableProps = {
 function FilterTable({ filters, onChange }: FilterTableProps) {
   if (filters.length === 0) {
     return (
-      <button
+      <Button
         type="button"
-        className="flex h-12 w-full items-center gap-2 border-t border-border px-11 text-left text-sm font-medium text-header-blue hover:bg-accent"
+        className="h-10 w-full justify-start rounded-none border-t border-border px-11 text-header-blue"
+        variant="ghost"
         onClick={() => {
           void addCurrentHostFilter((filter) => onChange([filter]));
         }}
       >
-        <Filter aria-hidden="true" className="size-5" />
+        <Filter aria-hidden="true" data-icon="inline-start" />
         Add URL pattern filter
-      </button>
+      </Button>
     );
   }
 
@@ -958,7 +1273,7 @@ function FilterTable({ filters, onChange }: FilterTableProps) {
       {filters.map((filter) => (
         <div
           key={filter.id}
-          className="grid min-h-11 grid-cols-[32px_minmax(0,1fr)_32px_32px] items-center gap-2 border-b border-border px-3 last:border-b-0"
+          className="grid min-h-10 grid-cols-[28px_minmax(0,1fr)_24px_28px] items-center gap-2 border-b border-border px-3 last:border-b-0"
         >
           <Checkbox
             aria-label="Enable filter"
@@ -981,7 +1296,7 @@ function FilterTable({ filters, onChange }: FilterTableProps) {
             type="button"
             size="icon"
             variant="ghost"
-            className="size-8 text-destructive"
+            className="size-7 text-destructive"
             onClick={() => onChange(filters.filter((item) => item.id !== filter.id))}
           >
             <Trash2 aria-hidden="true" data-icon="inline-start" />
@@ -1001,14 +1316,15 @@ type RedirectTableProps = {
 function RedirectTable({ redirects, hasEnabledFilter, onChange }: RedirectTableProps) {
   if (redirects.length === 0) {
     return (
-      <button
+      <Button
         type="button"
-        className="flex h-12 w-full items-center gap-2 border-t border-border px-11 text-left text-sm font-medium text-header-blue hover:bg-accent"
+        className="h-10 w-full justify-start rounded-none border-t border-border px-11 text-header-blue"
+        variant="ghost"
         onClick={() => onChange([createRedirect()])}
       >
-        <ExternalLink aria-hidden="true" className="size-5" />
+        <ExternalLink aria-hidden="true" data-icon="inline-start" />
         Add URL redirect
-      </button>
+      </Button>
     );
   }
 
@@ -1022,7 +1338,7 @@ function RedirectTable({ redirects, hasEnabledFilter, onChange }: RedirectTableP
       {redirects.map((redirect) => (
         <div
           key={redirect.id}
-          className="grid min-h-11 grid-cols-[32px_minmax(0,1fr)_32px] items-center gap-2 border-b border-border px-3 last:border-b-0"
+          className="grid min-h-10 grid-cols-[28px_minmax(0,1fr)_28px] items-center gap-2 border-b border-border px-3 last:border-b-0"
         >
           <Checkbox
             aria-label="Enable redirect"
@@ -1044,7 +1360,7 @@ function RedirectTable({ redirects, hasEnabledFilter, onChange }: RedirectTableP
             type="button"
             size="icon"
             variant="ghost"
-            className="size-8 text-destructive"
+            className="size-7 text-destructive"
             onClick={() => onChange(redirects.filter((item) => item.id !== redirect.id))}
           >
             <Trash2 aria-hidden="true" data-icon="inline-start" />
@@ -1244,6 +1560,13 @@ function hasEnabledCookieHeaders(group: HeaderGroup): boolean {
   );
 }
 
+function hasCookieHeaders(group: HeaderGroup): boolean {
+  return (
+    group.requestHeaders.some(isRequestCookieHeader) ||
+    group.responseHeaders.some(isResponseSetCookieHeader)
+  );
+}
+
 function countCookieHeaders(group: HeaderGroup): number {
   return (
     group.requestHeaders.filter((header) => isRequestCookieHeader(header) && header.enabled)
@@ -1331,6 +1654,13 @@ function sortRedirects(redirects: UrlRedirect[]): UrlRedirect[] {
 function sortResourceTypes(resourceTypes: ResourceType[]): ResourceType[] {
   const selected = new Set(resourceTypes);
   return RESOURCE_TYPES.filter((resourceType) => selected.has(resourceType));
+}
+
+function isResourceFilterVisible(resourceTypes: ResourceType[]): boolean {
+  if (resourceTypes.length !== DEFAULT_RESOURCE_TYPES.length) return true;
+
+  const selected = new Set(resourceTypes);
+  return DEFAULT_RESOURCE_TYPES.some((resourceType) => !selected.has(resourceType));
 }
 
 function compareText(left: string, right: string): number {
