@@ -201,7 +201,7 @@ export function ModHeaderApp({ surface }: Props) {
     >
       <div
         className={cn(
-          'flex overflow-hidden border border-border bg-background shadow-sm',
+          'flex overflow-hidden border border-border bg-background',
           surface === 'options' ? 'h-[760px] w-full max-w-5xl' : 'h-full w-full border-0',
         )}
       >
@@ -443,24 +443,24 @@ type ProfileRailProps = {
 
 function ProfileRail({ groups, activeGroupId, onSelect, onAdd }: ProfileRailProps) {
   return (
-    <aside className="flex w-[70px] shrink-0 flex-col border-r border-border bg-background max-[480px]:w-14">
+    <aside className="flex w-16 shrink-0 flex-col border-r border-border bg-secondary max-[480px]:w-14">
       <button
         aria-label="Add profile"
-        className="flex h-11 items-center justify-center border-b border-border text-header-blue transition-colors hover:bg-accent"
+        className="flex h-12 items-center justify-center border-b border-border text-header-blue transition-colors hover:bg-accent"
         type="button"
         onClick={onAdd}
       >
         <Plus aria-hidden="true" className="size-5" />
       </button>
-      <div className="flex flex-col gap-2 p-2">
+      <div className="flex flex-col gap-1.5 p-2">
         {groups.map((group, index) => (
           <button
             key={group.id}
             className={cn(
-              'relative flex h-11 flex-col items-center justify-center gap-0.5 rounded-sm border text-xs transition-colors',
+              'relative flex h-11 flex-col items-center justify-center gap-0.5 border text-xs transition-colors',
               group.id === activeGroupId
                 ? 'border-primary bg-primary text-primary-foreground'
-                : 'border-border bg-muted text-muted-foreground hover:bg-accent hover:text-accent-foreground',
+                : 'border-border bg-background text-muted-foreground hover:bg-accent hover:text-accent-foreground',
             )}
             type="button"
             onClick={() => onSelect(group.id)}
@@ -502,18 +502,18 @@ function HeaderBar({
   onRemove,
 }: HeaderBarProps) {
   return (
-    <header className="flex h-14 shrink-0 items-center gap-2 bg-header-green px-3 text-white">
-      <span className="flex size-8 shrink-0 items-center justify-center rounded-full border-2 border-white text-lg font-semibold">
+    <header className="flex h-12 shrink-0 items-center gap-2 bg-header-green px-3 text-white">
+      <span className="flex size-8 shrink-0 items-center justify-center border border-white/70 text-base font-semibold">
         {groupNumber}
       </span>
       <Input
         aria-label="Profile name"
-        className="h-10 min-w-0 flex-1 border-white/35 px-0 text-xl font-medium text-white placeholder:text-white/70 focus:border-white"
+        className="h-9 min-w-0 flex-1 border-white/35 px-0 text-lg font-medium text-white placeholder:text-white/70 focus:border-white"
         value={group.name}
         onChange={(event) => onChangeName(event.target.value)}
       />
-      <div className="flex items-center gap-1">
-        <Badge className="bg-white/18 text-white">{statusLabel(status, ruleCount)}</Badge>
+      <div className="flex items-center gap-1.5">
+        <Badge className="h-6 bg-white/15 px-2 text-white">{statusLabel(status, ruleCount)}</Badge>
         <Switch
           aria-label="Enable group"
           checked={group.enabled}
@@ -588,13 +588,13 @@ function RuleSection({
 
   return (
     <section className="border-b border-border">
-      <div className="flex h-11 items-center gap-1.5 px-3 max-[480px]:h-auto max-[480px]:min-h-11 max-[480px]:flex-wrap max-[480px]:py-2">
+      <div className="flex h-10 items-center gap-2 bg-secondary px-3 max-[480px]:h-auto max-[480px]:min-h-10 max-[480px]:flex-wrap max-[480px]:py-1.5">
         <Checkbox
           aria-label={`Enable ${title}`}
           checked={checked}
           onChange={(event) => onToggle(event.target.checked)}
         />
-        <h2 className="min-w-0 flex-1 truncate whitespace-nowrap text-sm font-bold italic max-[480px]:basis-[calc(100%-5rem)]">
+        <h2 className="min-w-0 flex-1 truncate text-sm font-semibold max-[480px]:basis-[calc(100%-5rem)]">
           {title}
         </h2>
         <Badge className="h-5 shrink-0 px-1.5 text-[11px]">{compactBadge}</Badge>
@@ -604,7 +604,7 @@ function RuleSection({
           type="button"
           variant="toolbar"
           size="icon"
-          className="size-7"
+          className="size-8"
           onClick={onAdd}
         >
           <Plus aria-hidden="true" data-icon="inline-start" />
@@ -614,7 +614,7 @@ function RuleSection({
           type="button"
           variant="toolbar"
           size="icon"
-          className="size-7"
+          className="size-8"
         >
           <ArrowDownAZ aria-hidden="true" data-icon="inline-start" />
         </Button>
@@ -624,7 +624,7 @@ function RuleSection({
           type="button"
           variant="toolbar"
           size="icon"
-          className="size-7 text-destructive"
+          className="size-8 text-destructive"
           onClick={onClear}
         >
           <Trash2 aria-hidden="true" data-icon="inline-start" />
@@ -646,7 +646,7 @@ function HeaderTable({ addLabel, headers, onChange }: HeaderTableProps) {
     return (
       <button
         type="button"
-        className="flex h-14 w-full items-center gap-2 border-t border-border px-11 text-left text-sm text-header-blue hover:bg-accent"
+        className="flex h-12 w-full items-center gap-2 border-t border-border px-11 text-left text-sm font-medium text-header-blue hover:bg-accent"
         onClick={() => onChange([createHeader()])}
       >
         <Plus aria-hidden="true" className="size-5" />
@@ -657,7 +657,7 @@ function HeaderTable({ addLabel, headers, onChange }: HeaderTableProps) {
 
   return (
     <div className="border-t border-border">
-      <div className="grid h-7 grid-cols-[28px_1fr_92px_1.2fr_36px] items-center gap-2 px-3 text-xs font-medium text-muted-foreground max-[480px]:hidden">
+      <div className="grid h-8 grid-cols-[32px_minmax(0,1fr)_92px_minmax(0,1.2fr)_32px] items-center gap-2 border-b border-border bg-secondary/70 px-3 text-xs font-medium text-muted-foreground max-[480px]:hidden">
         <span />
         <span>Name</span>
         <span>Op</span>
@@ -667,7 +667,7 @@ function HeaderTable({ addLabel, headers, onChange }: HeaderTableProps) {
       {headers.map((header) => (
         <div
           key={header.id}
-          className="grid min-h-10 grid-cols-[28px_1fr_92px_1.2fr_36px] items-center gap-2 border-t border-border px-3 max-[480px]:grid-cols-[28px_1fr_36px] max-[480px]:gap-y-1 max-[480px]:py-2"
+          className="grid min-h-11 grid-cols-[32px_minmax(0,1fr)_92px_minmax(0,1.2fr)_32px] items-center gap-2 border-b border-border px-3 last:border-b-0 max-[480px]:grid-cols-[32px_minmax(0,1fr)_32px] max-[480px]:gap-y-1 max-[480px]:py-2"
         >
           <Checkbox
             aria-label="Enable header"
@@ -716,7 +716,7 @@ function HeaderTable({ addLabel, headers, onChange }: HeaderTableProps) {
             type="button"
             size="icon"
             variant="ghost"
-            className="text-destructive max-[480px]:col-start-3 max-[480px]:row-start-1"
+            className="size-8 text-destructive max-[480px]:col-start-3 max-[480px]:row-start-1"
             onClick={() => onChange(headers.filter((item) => item.id !== header.id))}
           >
             <Trash2 aria-hidden="true" data-icon="inline-start" />
@@ -746,7 +746,7 @@ function CookieShortcutTable({
   return (
     <div className="border-t border-border">
       <CookieShortcutRow
-        label="Request Cookie"
+        label="Cookie"
         headerName="Cookie"
         header={cookieHeader}
         placeholder="session=local; debug=true"
@@ -756,7 +756,7 @@ function CookieShortcutTable({
         onDelete={() => onChangeRequestHeaders(removeNamedHeader(requestHeaders, 'Cookie'))}
       />
       <CookieShortcutRow
-        label="Response Set-Cookie"
+        label="Set-Cookie"
         headerName="Set-Cookie"
         header={setCookieHeader}
         placeholder="session=local; Path=/; HttpOnly"
@@ -789,7 +789,7 @@ function CookieShortcutRow({
   const operation = header?.operation || 'set';
 
   return (
-    <div className="grid min-h-10 grid-cols-[28px_140px_92px_1fr_36px] items-center gap-2 border-t border-border px-3 max-[560px]:grid-cols-[28px_1fr_36px] max-[560px]:gap-y-1 max-[560px]:py-2">
+    <div className="grid min-h-11 grid-cols-[32px_148px_92px_minmax(0,1fr)_32px] items-center gap-2 border-b border-border px-3 last:border-b-0 max-[560px]:grid-cols-[32px_minmax(0,1fr)_32px] max-[560px]:gap-y-1 max-[560px]:py-2">
       <Checkbox
         aria-label={`Enable ${label}`}
         checked={header?.enabled || false}
@@ -822,7 +822,7 @@ function CookieShortcutRow({
         type="button"
         size="icon"
         variant="ghost"
-        className="text-destructive max-[560px]:col-start-3 max-[560px]:row-start-1"
+        className="size-8 text-destructive max-[560px]:col-start-3 max-[560px]:row-start-1"
         disabled={!header}
         onClick={onDelete}
       >
@@ -842,7 +842,7 @@ function FilterTable({ filters, onChange }: FilterTableProps) {
     return (
       <button
         type="button"
-        className="flex h-14 w-full items-center gap-2 border-t border-border px-11 text-left text-sm text-header-blue hover:bg-accent"
+        className="flex h-12 w-full items-center gap-2 border-t border-border px-11 text-left text-sm font-medium text-header-blue hover:bg-accent"
         onClick={() => {
           void addCurrentHostFilter((filter) => onChange([filter]));
         }}
@@ -858,7 +858,7 @@ function FilterTable({ filters, onChange }: FilterTableProps) {
       {filters.map((filter) => (
         <div
           key={filter.id}
-          className="grid min-h-10 grid-cols-[28px_1fr_36px_36px] items-center gap-2 border-t border-border px-3"
+          className="grid min-h-11 grid-cols-[32px_minmax(0,1fr)_32px_32px] items-center gap-2 border-b border-border px-3 last:border-b-0"
         >
           <Checkbox
             aria-label="Enable filter"
@@ -881,7 +881,7 @@ function FilterTable({ filters, onChange }: FilterTableProps) {
             type="button"
             size="icon"
             variant="ghost"
-            className="text-destructive"
+            className="size-8 text-destructive"
             onClick={() => onChange(filters.filter((item) => item.id !== filter.id))}
           >
             <Trash2 aria-hidden="true" data-icon="inline-start" />
@@ -903,7 +903,7 @@ function RedirectTable({ redirects, hasEnabledFilter, onChange }: RedirectTableP
     return (
       <button
         type="button"
-        className="flex h-14 w-full items-center gap-2 border-t border-border px-11 text-left text-sm text-header-blue hover:bg-accent"
+        className="flex h-12 w-full items-center gap-2 border-t border-border px-11 text-left text-sm font-medium text-header-blue hover:bg-accent"
         onClick={() => onChange([createRedirect()])}
       >
         <ExternalLink aria-hidden="true" className="size-5" />
@@ -915,14 +915,14 @@ function RedirectTable({ redirects, hasEnabledFilter, onChange }: RedirectTableP
   return (
     <div className="border-t border-border">
       {!hasEnabledFilter ? (
-        <p className="border-b border-border px-11 py-2 text-xs text-muted-foreground">
+        <p className="border-b border-border bg-secondary/70 px-11 py-2 text-xs text-muted-foreground">
           Redirects require at least one enabled URL filter in this profile.
         </p>
       ) : null}
       {redirects.map((redirect) => (
         <div
           key={redirect.id}
-          className="grid min-h-10 grid-cols-[28px_1fr_36px] items-center gap-2 border-t border-border px-3"
+          className="grid min-h-11 grid-cols-[32px_minmax(0,1fr)_32px] items-center gap-2 border-b border-border px-3 last:border-b-0"
         >
           <Checkbox
             aria-label="Enable redirect"
@@ -944,7 +944,7 @@ function RedirectTable({ redirects, hasEnabledFilter, onChange }: RedirectTableP
             type="button"
             size="icon"
             variant="ghost"
-            className="text-destructive"
+            className="size-8 text-destructive"
             onClick={() => onChange(redirects.filter((item) => item.id !== redirect.id))}
           >
             <Trash2 aria-hidden="true" data-icon="inline-start" />
@@ -964,11 +964,11 @@ function ResourceTypeGrid({ resourceTypes, onChange }: ResourceTypeGridProps) {
   const selected = new Set(resourceTypes);
 
   return (
-    <div className="grid grid-cols-3 gap-2 border-t border-border px-11 py-3 text-xs max-[620px]:grid-cols-2 max-[420px]:grid-cols-1">
+    <div className="grid grid-cols-3 gap-2 border-t border-border bg-background px-11 py-3 text-xs max-[620px]:grid-cols-2 max-[420px]:grid-cols-1">
       {RESOURCE_TYPES.map((resourceType) => (
         <label
           key={resourceType}
-          className="flex min-h-8 items-center gap-2 rounded-sm border border-border px-2 py-1.5"
+          className="flex min-h-8 items-center gap-2 border border-border bg-secondary/70 px-2 py-1.5"
         >
           <Checkbox
             aria-label={`Enable ${resourceTypeLabel(resourceType)} resource type`}
@@ -1008,29 +1008,37 @@ function ApplyNotice({
   onCloseTransfer,
 }: ApplyNoticeProps) {
   return (
-    <div className="flex flex-col gap-3 px-3 py-4 text-sm">
-      <p className="leading-5 text-muted-foreground">
-        Your request and response header modifications are being applied locally to matching
-        traffic. Add URL and resource filters to limit the active profile.
-      </p>
-      <div className="flex flex-wrap gap-2">
-        <Button type="button">
+    <div className="flex flex-col gap-3 bg-secondary px-3 py-3 text-sm">
+      <div className="flex flex-wrap items-center gap-2">
+        <Button type="button" size="sm">
           <ListPlus aria-hidden="true" data-icon="inline-start" />
           Mod
         </Button>
-        <Button type="button">
+        <Button type="button" size="sm">
           <Filter aria-hidden="true" data-icon="inline-start" />
           Filter
         </Button>
-        <Button type="button" variant="outline">
+        <Button type="button" variant="outline" size="sm">
           <ExternalLink aria-hidden="true" data-icon="inline-start" />
           {ruleCount} dynamic rules
         </Button>
-        <Button data-testid="local-export" type="button" variant="outline" onClick={onOpenExport}>
+        <Button
+          data-testid="local-export"
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={onOpenExport}
+        >
           <Download aria-hidden="true" data-icon="inline-start" />
           Export
         </Button>
-        <Button data-testid="local-import" type="button" variant="outline" onClick={onOpenImport}>
+        <Button
+          data-testid="local-import"
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={onOpenImport}
+        >
           <Upload aria-hidden="true" data-icon="inline-start" />
           Import
         </Button>
@@ -1060,7 +1068,7 @@ function ApplyNotice({
               type="button"
               variant="toolbar"
               size="icon"
-              className="size-7"
+              className="size-8"
               onClick={onCloseTransfer}
             >
               <X aria-hidden="true" data-icon="inline-start" />

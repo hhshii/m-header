@@ -14,7 +14,7 @@ const Checkbox = React.forwardRef<HTMLInputElement, CheckboxProps>(
         )}
       >
         <input ref={ref} type="checkbox" checked={checked} className="peer sr-only" {...props} />
-        <span className="flex size-5 items-center justify-center rounded-[2px] border border-input bg-background text-background transition-colors peer-checked:border-teal-700 peer-checked:bg-teal-700 peer-focus-visible:ring-2 peer-focus-visible:ring-ring peer-disabled:opacity-50">
+        <span className="flex size-5 items-center justify-center border border-input bg-background text-background transition-colors peer-checked:border-primary peer-checked:bg-primary peer-focus-visible:ring-2 peer-focus-visible:ring-ring peer-disabled:opacity-50">
           <Check aria-hidden="true" className="size-4 stroke-[3]" />
         </span>
       </label>
