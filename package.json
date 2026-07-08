@@ -5,6 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "vp dev",
+    "dev:ext": "vp build --watch",
+    "chrome:ext": "node scripts/open-extension.mjs",
+    "debug:ext": "pnpm build && pnpm chrome:ext",
     "build": "vp build",
     "check": "vp check",
     "test": "vp test --run"
