@@ -316,7 +316,7 @@ export function ModHeaderApp({ surface }: Props) {
     >
       <div
         className={cn(
-          'flex overflow-hidden border border-border bg-background',
+          'motion-surface flex overflow-hidden border border-border bg-background',
           surface === 'options'
             ? 'h-[calc(100vh-2rem)] w-full max-w-5xl'
             : 'h-full w-full border-0',
@@ -641,7 +641,7 @@ function ProfileRail({ groups, activeGroupId, onSelect, onAdd }: ProfileRailProp
     <aside className="flex w-14 shrink-0 flex-col border-r border-border bg-secondary max-[480px]:w-12">
       <Button
         aria-label="Add profile"
-        className="h-11 rounded-none border-b border-border text-header-blue"
+        className="motion-icon-button h-11 w-full rounded-none border-b border-border text-header-blue"
         size="icon"
         type="button"
         variant="ghost"
@@ -654,7 +654,7 @@ function ProfileRail({ groups, activeGroupId, onSelect, onAdd }: ProfileRailProp
           <Button
             key={group.id}
             className={cn(
-              'relative h-10 flex-col gap-0.5 rounded-md border p-0 text-xs',
+              'motion-icon-button relative h-10 flex-col gap-0.5 rounded-md border p-0 text-xs',
               group.id === activeGroupId
                 ? 'border-primary bg-primary text-primary-foreground'
                 : 'border-border bg-background text-muted-foreground hover:bg-accent hover:text-accent-foreground',
@@ -725,7 +725,7 @@ function HeaderBar({
           aria-label="Undo"
           size="icon"
           variant="ghost"
-          className="text-white hover:bg-white/15 hover:text-white max-[480px]:hidden"
+          className="motion-icon-button text-white hover:bg-white/15 hover:text-white max-[480px]:hidden"
           disabled={undoDisabled}
           onClick={onUndo}
         >
@@ -736,7 +736,7 @@ function HeaderBar({
           aria-label="Add configuration"
           size="icon"
           variant="ghost"
-          className="text-white hover:bg-white/15 hover:text-white"
+          className="motion-icon-button text-white hover:bg-white/15 hover:text-white"
           onClick={onOpenActionPicker}
         >
           <Plus aria-hidden="true" data-icon="inline-start" />
@@ -745,7 +745,7 @@ function HeaderBar({
           aria-label="Duplicate group"
           size="icon"
           variant="ghost"
-          className="text-white hover:bg-white/15 hover:text-white max-[480px]:hidden"
+          className="motion-icon-button text-white hover:bg-white/15 hover:text-white max-[480px]:hidden"
           onClick={onDuplicate}
         >
           <Redo2 aria-hidden="true" data-icon="inline-start" />
@@ -754,7 +754,7 @@ function HeaderBar({
           aria-label="Delete group"
           size="icon"
           variant="ghost"
-          className="text-white hover:bg-white/15 hover:text-white max-[480px]:hidden"
+          className="motion-icon-button text-white hover:bg-white/15 hover:text-white max-[480px]:hidden"
           disabled={removeDisabled}
           onClick={onRemove}
         >
@@ -793,7 +793,7 @@ function RuleSection({
       : badge;
 
   return (
-    <section className="border-b border-border">
+    <section className="motion-section border-b border-border">
       <div className="flex h-9 items-center gap-2 bg-secondary px-3 max-[480px]:h-auto max-[480px]:min-h-9 max-[480px]:flex-wrap max-[480px]:py-1.5">
         <Checkbox
           aria-label={`Enable ${title}`}
@@ -810,7 +810,7 @@ function RuleSection({
           type="button"
           variant="toolbar"
           size="icon"
-          className="size-7"
+          className="motion-icon-button size-7"
           onClick={onAdd}
         >
           <Plus aria-hidden="true" data-icon="inline-start" />
@@ -820,7 +820,7 @@ function RuleSection({
           type="button"
           variant="toolbar"
           size="icon"
-          className="size-7"
+          className="motion-icon-button size-7"
           onClick={onSort}
         >
           <ArrowDownAZ aria-hidden="true" data-icon="inline-start" />
@@ -831,7 +831,7 @@ function RuleSection({
           type="button"
           variant="toolbar"
           size="icon"
-          className="size-7 text-destructive"
+          className="motion-icon-button size-7 text-destructive"
           onClick={onClear}
         >
           <Trash2 aria-hidden="true" data-icon="inline-start" />
@@ -869,7 +869,7 @@ function ActionPicker({
 }: ActionPickerProps) {
   return (
     <div
-      className="absolute inset-0 z-10 flex bg-background/95 backdrop-blur-sm"
+      className="motion-picker absolute inset-0 z-10 flex bg-background/95 backdrop-blur-sm"
       data-testid="action-picker"
     >
       <div className="flex min-w-0 flex-1 flex-col">
@@ -989,7 +989,7 @@ function ActionPicker({
       </div>
       <Button
         aria-label="Close configuration picker"
-        className="h-12 w-14 shrink-0 text-muted-foreground hover:text-foreground"
+        className="motion-icon-button h-12 w-14 shrink-0 text-muted-foreground hover:text-foreground"
         size="icon"
         type="button"
         variant="ghost"
@@ -1024,7 +1024,7 @@ function ActionItem({
 }: ActionItemProps) {
   return (
     <Button
-      className="h-auto justify-start gap-3 rounded-md px-3 py-2.5 text-left disabled:opacity-35"
+      className="motion-action-item h-auto justify-start gap-3 rounded-md px-3 py-2.5 text-left disabled:opacity-35"
       disabled={disabled}
       type="button"
       variant="ghost"
@@ -1081,7 +1081,7 @@ function HeaderTable({ addLabel, headers, onChange }: HeaderTableProps) {
       {headers.map((header) => (
         <div
           key={header.id}
-          className="grid min-h-10 grid-cols-[28px_minmax(0,1fr)_86px_minmax(0,1.2fr)_28px] items-center gap-2 border-b border-border px-3 last:border-b-0 max-[420px]:grid-cols-[28px_minmax(0,1fr)_28px] max-[420px]:gap-y-1 max-[420px]:py-2"
+          className="motion-row grid min-h-10 grid-cols-[28px_minmax(0,1fr)_86px_minmax(0,1.2fr)_28px] items-center gap-2 border-b border-border px-3 last:border-b-0 max-[420px]:grid-cols-[28px_minmax(0,1fr)_28px] max-[420px]:gap-y-1 max-[420px]:py-2"
         >
           <Checkbox
             aria-label="Enable header"
@@ -1130,7 +1130,7 @@ function HeaderTable({ addLabel, headers, onChange }: HeaderTableProps) {
             type="button"
             size="icon"
             variant="ghost"
-            className="size-7 text-destructive max-[420px]:col-start-3 max-[420px]:row-start-1"
+            className="motion-icon-button size-7 text-destructive max-[420px]:col-start-3 max-[420px]:row-start-1"
             onClick={() => onChange(headers.filter((item) => item.id !== header.id))}
           >
             <Trash2 aria-hidden="true" data-icon="inline-start" />
@@ -1203,7 +1203,7 @@ function CookieShortcutRow({
   const operation = header?.operation || 'set';
 
   return (
-    <div className="grid min-h-10 grid-cols-[28px_104px_86px_minmax(0,1fr)_28px] items-center gap-2 border-b border-border px-3 last:border-b-0 max-[420px]:grid-cols-[28px_minmax(0,1fr)_28px] max-[420px]:gap-y-1 max-[420px]:py-2">
+    <div className="motion-row grid min-h-10 grid-cols-[28px_104px_86px_minmax(0,1fr)_28px] items-center gap-2 border-b border-border px-3 last:border-b-0 max-[420px]:grid-cols-[28px_minmax(0,1fr)_28px] max-[420px]:gap-y-1 max-[420px]:py-2">
       <Checkbox
         aria-label={`Enable ${label}`}
         checked={header?.enabled || false}
@@ -1236,7 +1236,7 @@ function CookieShortcutRow({
         type="button"
         size="icon"
         variant="ghost"
-        className="size-7 text-destructive max-[420px]:col-start-3 max-[420px]:row-start-1"
+        className="motion-icon-button size-7 text-destructive max-[420px]:col-start-3 max-[420px]:row-start-1"
         disabled={!header}
         onClick={onDelete}
       >
@@ -1273,7 +1273,7 @@ function FilterTable({ filters, onChange }: FilterTableProps) {
       {filters.map((filter) => (
         <div
           key={filter.id}
-          className="grid min-h-10 grid-cols-[28px_minmax(0,1fr)_24px_28px] items-center gap-2 border-b border-border px-3 last:border-b-0"
+          className="motion-row grid min-h-10 grid-cols-[28px_minmax(0,1fr)_24px_28px] items-center gap-2 border-b border-border px-3 last:border-b-0"
         >
           <Checkbox
             aria-label="Enable filter"
@@ -1296,7 +1296,7 @@ function FilterTable({ filters, onChange }: FilterTableProps) {
             type="button"
             size="icon"
             variant="ghost"
-            className="size-7 text-destructive"
+            className="motion-icon-button size-7 text-destructive"
             onClick={() => onChange(filters.filter((item) => item.id !== filter.id))}
           >
             <Trash2 aria-hidden="true" data-icon="inline-start" />
@@ -1338,7 +1338,7 @@ function RedirectTable({ redirects, hasEnabledFilter, onChange }: RedirectTableP
       {redirects.map((redirect) => (
         <div
           key={redirect.id}
-          className="grid min-h-10 grid-cols-[28px_minmax(0,1fr)_28px] items-center gap-2 border-b border-border px-3 last:border-b-0"
+          className="motion-row grid min-h-10 grid-cols-[28px_minmax(0,1fr)_28px] items-center gap-2 border-b border-border px-3 last:border-b-0"
         >
           <Checkbox
             aria-label="Enable redirect"
@@ -1360,7 +1360,7 @@ function RedirectTable({ redirects, hasEnabledFilter, onChange }: RedirectTableP
             type="button"
             size="icon"
             variant="ghost"
-            className="size-7 text-destructive"
+            className="motion-icon-button size-7 text-destructive"
             onClick={() => onChange(redirects.filter((item) => item.id !== redirect.id))}
           >
             <Trash2 aria-hidden="true" data-icon="inline-start" />
@@ -1384,7 +1384,7 @@ function ResourceTypeGrid({ resourceTypes, onChange }: ResourceTypeGridProps) {
       {RESOURCE_TYPES.map((resourceType) => (
         <label
           key={resourceType}
-          className="flex min-h-8 items-center gap-2 border border-border bg-secondary/70 px-2 py-1.5"
+          className="motion-row flex min-h-8 items-center gap-2 border border-border bg-secondary/70 px-2 py-1.5"
         >
           <Checkbox
             aria-label={`Enable ${resourceTypeLabel(resourceType)} resource type`}
@@ -1488,7 +1488,7 @@ function ApplyNotice({
               type="button"
               variant="toolbar"
               size="icon"
-              className="size-8"
+              className="motion-icon-button size-8"
               onClick={onCloseTransfer}
             >
               <X aria-hidden="true" data-icon="inline-start" />
