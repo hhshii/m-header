@@ -20,32 +20,32 @@
   --color-border: hsl(var(--border));
   --color-input: hsl(var(--input));
   --color-ring: hsl(var(--ring));
-  --color-header-green: #111111;
-  --color-header-blue: #3291ff;
+  --color-header-green: #0d1420;
+  --color-header-blue: #4ea8ff;
   --font-sans:
     Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
 }
 
 :root {
-  --background: 0 0% 8%;
-  --foreground: 0 0% 86%;
-  --card: 0 0% 10%;
-  --card-foreground: 0 0% 86%;
-  --popover: 0 0% 10%;
-  --popover-foreground: 0 0% 86%;
-  --primary: 211 100% 60%;
+  --background: 222 22% 7%;
+  --foreground: 216 24% 91%;
+  --card: 222 22% 10%;
+  --card-foreground: 216 24% 91%;
+  --popover: 222 22% 10%;
+  --popover-foreground: 216 24% 91%;
+  --primary: 211 100% 64%;
   --primary-foreground: 0 0% 100%;
-  --secondary: 0 0% 12%;
-  --secondary-foreground: 0 0% 84%;
-  --muted: 0 0% 15%;
-  --muted-foreground: 0 0% 58%;
-  --accent: 0 0% 17%;
-  --accent-foreground: 0 0% 88%;
-  --destructive: 0 72% 62%;
+  --secondary: 222 19% 13%;
+  --secondary-foreground: 216 18% 86%;
+  --muted: 221 16% 17%;
+  --muted-foreground: 218 12% 62%;
+  --accent: 217 25% 17%;
+  --accent-foreground: 216 24% 92%;
+  --destructive: 0 75% 66%;
   --destructive-foreground: 0 0% 100%;
-  --border: 0 0% 17%;
-  --input: 0 0% 25%;
-  --ring: 211 100% 60%;
+  --border: 218 19% 20%;
+  --input: 218 17% 27%;
+  --ring: 197 100% 66%;
 }
 
 * {
@@ -73,6 +73,23 @@ body {
 .options-surface {
   width: 100vw;
   min-height: 100vh;
+  isolation: isolate;
+}
+
+.options-surface::before {
+  position: absolute;
+  z-index: 0;
+  inset: 0;
+  background-image: radial-gradient(hsl(var(--primary) / 0.13) 0.6px, transparent 0.6px);
+  background-size: 16px 16px;
+  content: '';
+  mask-image: linear-gradient(to bottom, black, transparent 82%);
+  pointer-events: none;
+}
+
+.options-surface > .motion-surface {
+  position: relative;
+  z-index: 1;
 }
 
 body.options-body {
@@ -107,26 +124,32 @@ body.options-body {
 }
 
 .motion-surface {
-  animation: surface-in 160ms ease-out both;
+  animation: surface-in 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  box-shadow: 0 24px 80px hsl(222 40% 2% / 0.42);
 }
 
 .motion-section {
-  animation: surface-in 130ms ease-out both;
+  position: relative;
+  animation: surface-in 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
 .motion-picker {
-  animation: picker-in 150ms ease-out both;
+  animation: picker-in 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  box-shadow: inset 0 1px 0 hsl(var(--primary) / 0.1);
 }
 
 .motion-row {
   transition:
     background-color 140ms ease,
     border-color 140ms ease,
-    transform 140ms ease;
+    transform 160ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 160ms ease;
 }
 
 .motion-row:hover {
-  background: hsl(var(--accent) / 0.55);
+  background: hsl(var(--accent) / 0.72);
+  box-shadow: inset 2px 0 0 hsl(var(--primary) / 0.68);
+  transform: translateX(1px);
 }
 
 .motion-action-item {
@@ -137,6 +160,8 @@ body.options-body {
 }
 
 .motion-action-item:hover {
+  background: hsl(var(--accent) / 0.82);
+  box-shadow: inset 2px 0 0 hsl(var(--primary) / 0.78);
   transform: translateX(2px);
 }
 
@@ -146,6 +171,81 @@ body.options-body {
 
 .motion-icon-button:hover svg {
   transform: scale(1.08);
+}
+
+.profile-rail {
+  background: hsl(222 24% 9% / 0.96);
+  box-shadow: 1px 0 0 hsl(218 25% 26% / 0.45);
+}
+
+.profile-card {
+  transition:
+    background-color 160ms ease,
+    border-color 160ms ease,
+    box-shadow 160ms ease,
+    transform 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.profile-card:hover {
+  transform: translateY(-1px);
+}
+
+.profile-card-active {
+  box-shadow:
+    0 8px 18px hsl(var(--primary) / 0.2),
+    inset 0 1px 0 hsl(0 0% 100% / 0.22);
+}
+
+.command-bar {
+  position: relative;
+  border-bottom: 1px solid hsl(218 22% 24% / 0.88);
+  box-shadow: 0 10px 24px hsl(222 40% 2% / 0.2);
+}
+
+.command-bar::after {
+  position: absolute;
+  right: 0;
+  bottom: -1px;
+  left: 0;
+  height: 1px;
+  background: hsl(var(--primary) / 0.45);
+  content: '';
+  opacity: 0.55;
+}
+
+.profile-index {
+  border-color: hsl(var(--primary) / 0.7);
+  background: hsl(var(--primary) / 0.08);
+  box-shadow: inset 0 0 0 1px hsl(var(--primary) / 0.08);
+}
+
+.profile-name-input {
+  letter-spacing: 0;
+}
+
+.rule-count-badge {
+  border-color: hsl(var(--primary) / 0.2);
+  box-shadow: inset 0 1px 0 hsl(0 0% 100% / 0.07);
+}
+
+.section-toolbar {
+  box-shadow: inset 0 1px 0 hsl(0 0% 100% / 0.025);
+}
+
+.app-workspace {
+  background: hsl(var(--background));
+}
+
+.workspace-footer {
+  border-top: 1px solid hsl(var(--border) / 0.85);
+  background: hsl(222 20% 11% / 0.96);
+  box-shadow: 0 -10px 24px hsl(222 40% 2% / 0.16);
+}
+
+.workspace-footer > div > button:not([class*='outline']) {
+  box-shadow:
+    0 0 0 1px hsl(var(--primary) / 0.18),
+    0 6px 18px hsl(var(--primary) / 0.16);
 }
 
 @media (prefers-reduced-motion: reduce) {

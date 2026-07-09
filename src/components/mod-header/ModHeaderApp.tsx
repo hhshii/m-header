@@ -18,6 +18,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { AnimatePresence, LayoutGroup, motion } from 'motion/react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ComponentType, SVGProps } from 'react';
 import { Badge } from '@/components/ui/badge';
@@ -314,7 +315,8 @@ export function ModHeaderApp({ surface }: Props) {
           : 'h-[640px] w-[540px]',
       )}
     >
-      <div
+      <motion.div
+        layout
         className={cn(
           'motion-surface flex overflow-hidden border border-border bg-background',
           surface === 'options'
@@ -328,7 +330,7 @@ export function ModHeaderApp({ surface }: Props) {
           onSelect={selectGroup}
           onAdd={addGroup}
         />
-        <section className="flex min-w-0 flex-1 flex-col">
+        <section className="app-workspace flex min-w-0 flex-1 flex-col">
           <HeaderBar
             group={activeGroup}
             groupNumber={activeGroupNumber}
@@ -345,255 +347,265 @@ export function ModHeaderApp({ surface }: Props) {
           />
 
           <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
-            {activeGroup.requestHeaders.length > 0 ? (
-              <RuleSection
-                title="Request headers"
-                checked={activeGroup.requestHeaders.some((header) => header.enabled)}
-                badge={`${countEnabled(activeGroup.requestHeaders)} active`}
-                onToggle={(enabled) => {
-                  updateActiveGroup((group) => ({
-                    ...group,
-                    requestHeaders: group.requestHeaders.map((header) => ({
-                      ...header,
-                      enabled,
-                    })),
-                  }));
-                }}
-                onAdd={() => {
-                  updateActiveGroup((group) => ({
-                    ...group,
-                    requestHeaders: [...group.requestHeaders, createHeader()],
-                  }));
-                }}
-                onClear={() => updateActiveGroup((group) => ({ ...group, requestHeaders: [] }))}
-                onSort={() =>
-                  updateActiveGroup((group) => ({
-                    ...group,
-                    requestHeaders: sortHeaders(group.requestHeaders),
-                  }))
-                }
-              >
-                <HeaderTable
-                  addLabel="Add request header"
-                  headers={activeGroup.requestHeaders}
-                  onChange={(requestHeaders) =>
-                    updateActiveGroup((group) => ({ ...group, requestHeaders }))
-                  }
-                />
-              </RuleSection>
-            ) : null}
+            <LayoutGroup id="rule-sections">
+              <AnimatePresence initial={false} mode="popLayout">
+                {activeGroup.requestHeaders.length > 0 ? (
+                  <RuleSection
+                    title="Request headers"
+                    checked={activeGroup.requestHeaders.some((header) => header.enabled)}
+                    badge={`${countEnabled(activeGroup.requestHeaders)} active`}
+                    onToggle={(enabled) => {
+                      updateActiveGroup((group) => ({
+                        ...group,
+                        requestHeaders: group.requestHeaders.map((header) => ({
+                          ...header,
+                          enabled,
+                        })),
+                      }));
+                    }}
+                    onAdd={() => {
+                      updateActiveGroup((group) => ({
+                        ...group,
+                        requestHeaders: [...group.requestHeaders, createHeader()],
+                      }));
+                    }}
+                    onClear={() => updateActiveGroup((group) => ({ ...group, requestHeaders: [] }))}
+                    onSort={() =>
+                      updateActiveGroup((group) => ({
+                        ...group,
+                        requestHeaders: sortHeaders(group.requestHeaders),
+                      }))
+                    }
+                  >
+                    <HeaderTable
+                      addLabel="Add request header"
+                      headers={activeGroup.requestHeaders}
+                      onChange={(requestHeaders) =>
+                        updateActiveGroup((group) => ({ ...group, requestHeaders }))
+                      }
+                    />
+                  </RuleSection>
+                ) : null}
 
-            {activeGroup.responseHeaders.length > 0 ? (
-              <RuleSection
-                title="Response headers"
-                checked={activeGroup.responseHeaders.some((header) => header.enabled)}
-                badge={`${countEnabled(activeGroup.responseHeaders)} active`}
-                onToggle={(enabled) => {
-                  updateActiveGroup((group) => ({
-                    ...group,
-                    responseHeaders: group.responseHeaders.map((header) => ({
-                      ...header,
-                      enabled,
-                    })),
-                  }));
-                }}
-                onAdd={() => {
-                  updateActiveGroup((group) => ({
-                    ...group,
-                    responseHeaders: [...group.responseHeaders, createHeader()],
-                  }));
-                }}
-                onClear={() => updateActiveGroup((group) => ({ ...group, responseHeaders: [] }))}
-                onSort={() =>
-                  updateActiveGroup((group) => ({
-                    ...group,
-                    responseHeaders: sortHeaders(group.responseHeaders),
-                  }))
-                }
-              >
-                <HeaderTable
-                  addLabel="Add response header"
-                  headers={activeGroup.responseHeaders}
-                  onChange={(responseHeaders) =>
-                    updateActiveGroup((group) => ({ ...group, responseHeaders }))
-                  }
-                />
-              </RuleSection>
-            ) : null}
+                {activeGroup.responseHeaders.length > 0 ? (
+                  <RuleSection
+                    title="Response headers"
+                    checked={activeGroup.responseHeaders.some((header) => header.enabled)}
+                    badge={`${countEnabled(activeGroup.responseHeaders)} active`}
+                    onToggle={(enabled) => {
+                      updateActiveGroup((group) => ({
+                        ...group,
+                        responseHeaders: group.responseHeaders.map((header) => ({
+                          ...header,
+                          enabled,
+                        })),
+                      }));
+                    }}
+                    onAdd={() => {
+                      updateActiveGroup((group) => ({
+                        ...group,
+                        responseHeaders: [...group.responseHeaders, createHeader()],
+                      }));
+                    }}
+                    onClear={() =>
+                      updateActiveGroup((group) => ({ ...group, responseHeaders: [] }))
+                    }
+                    onSort={() =>
+                      updateActiveGroup((group) => ({
+                        ...group,
+                        responseHeaders: sortHeaders(group.responseHeaders),
+                      }))
+                    }
+                  >
+                    <HeaderTable
+                      addLabel="Add response header"
+                      headers={activeGroup.responseHeaders}
+                      onChange={(responseHeaders) =>
+                        updateActiveGroup((group) => ({ ...group, responseHeaders }))
+                      }
+                    />
+                  </RuleSection>
+                ) : null}
 
-            {hasCookieHeaders(activeGroup) ? (
-              <RuleSection
-                title="Cookie headers"
-                checked={hasEnabledCookieHeaders(activeGroup)}
-                badge={`${countCookieHeaders(activeGroup)} active`}
-                onToggle={(enabled) => {
-                  updateActiveGroup((group) => ({
-                    ...group,
-                    requestHeaders: group.requestHeaders.map((header) =>
-                      isRequestCookieHeader(header) ? { ...header, enabled } : header,
-                    ),
-                    responseHeaders: group.responseHeaders.map((header) =>
-                      isResponseSetCookieHeader(header) ? { ...header, enabled } : header,
-                    ),
-                  }));
-                }}
-                onAdd={() => {
-                  updateActiveGroup((group) => ({
-                    ...group,
-                    requestHeaders: upsertNamedHeader(group.requestHeaders, 'Cookie', {
-                      enabled: true,
-                    }),
-                  }));
-                }}
-                onClear={() => {
-                  updateActiveGroup((group) => ({
-                    ...group,
-                    requestHeaders: group.requestHeaders.filter(
-                      (header) => !isRequestCookieHeader(header),
-                    ),
-                    responseHeaders: group.responseHeaders.filter(
-                      (header) => !isResponseSetCookieHeader(header),
-                    ),
-                  }));
-                }}
-                onSort={() => {
-                  updateActiveGroup((group) => ({
-                    ...group,
-                    requestHeaders: sortHeaders(group.requestHeaders),
-                    responseHeaders: sortHeaders(group.responseHeaders),
-                  }));
-                }}
-              >
-                <CookieShortcutTable
-                  requestHeaders={activeGroup.requestHeaders}
-                  responseHeaders={activeGroup.responseHeaders}
-                  onChangeRequestHeaders={(requestHeaders) =>
-                    updateActiveGroup((group) => ({ ...group, requestHeaders }))
-                  }
-                  onChangeResponseHeaders={(responseHeaders) =>
-                    updateActiveGroup((group) => ({ ...group, responseHeaders }))
-                  }
-                />
-              </RuleSection>
-            ) : null}
+                {hasCookieHeaders(activeGroup) ? (
+                  <RuleSection
+                    title="Cookie headers"
+                    checked={hasEnabledCookieHeaders(activeGroup)}
+                    badge={`${countCookieHeaders(activeGroup)} active`}
+                    onToggle={(enabled) => {
+                      updateActiveGroup((group) => ({
+                        ...group,
+                        requestHeaders: group.requestHeaders.map((header) =>
+                          isRequestCookieHeader(header) ? { ...header, enabled } : header,
+                        ),
+                        responseHeaders: group.responseHeaders.map((header) =>
+                          isResponseSetCookieHeader(header) ? { ...header, enabled } : header,
+                        ),
+                      }));
+                    }}
+                    onAdd={() => {
+                      updateActiveGroup((group) => ({
+                        ...group,
+                        requestHeaders: upsertNamedHeader(group.requestHeaders, 'Cookie', {
+                          enabled: true,
+                        }),
+                      }));
+                    }}
+                    onClear={() => {
+                      updateActiveGroup((group) => ({
+                        ...group,
+                        requestHeaders: group.requestHeaders.filter(
+                          (header) => !isRequestCookieHeader(header),
+                        ),
+                        responseHeaders: group.responseHeaders.filter(
+                          (header) => !isResponseSetCookieHeader(header),
+                        ),
+                      }));
+                    }}
+                    onSort={() => {
+                      updateActiveGroup((group) => ({
+                        ...group,
+                        requestHeaders: sortHeaders(group.requestHeaders),
+                        responseHeaders: sortHeaders(group.responseHeaders),
+                      }));
+                    }}
+                  >
+                    <CookieShortcutTable
+                      requestHeaders={activeGroup.requestHeaders}
+                      responseHeaders={activeGroup.responseHeaders}
+                      onChangeRequestHeaders={(requestHeaders) =>
+                        updateActiveGroup((group) => ({ ...group, requestHeaders }))
+                      }
+                      onChangeResponseHeaders={(responseHeaders) =>
+                        updateActiveGroup((group) => ({ ...group, responseHeaders }))
+                      }
+                    />
+                  </RuleSection>
+                ) : null}
 
-            {activeGroup.filters.length > 0 ? (
-              <RuleSection
-                title="URL filters"
-                checked={activeGroup.filters.some((filter) => filter.enabled)}
-                badge={
-                  activeGroup.filters.some((filter) => filter.enabled) ? 'limited' : 'all requests'
-                }
-                onToggle={(enabled) => {
-                  updateActiveGroup((group) => ({
-                    ...group,
-                    filters: group.filters.map((filter) => ({ ...filter, enabled })),
-                  }));
-                }}
-                onAdd={() => {
-                  void addCurrentHostFilter((filter) => {
-                    updateActiveGroup((group) => ({
-                      ...group,
-                      filters: [...group.filters, filter],
-                    }));
-                  });
-                }}
-                onClear={() => updateActiveGroup((group) => ({ ...group, filters: [] }))}
-                onSort={() =>
-                  updateActiveGroup((group) => ({
-                    ...group,
-                    filters: sortFilters(group.filters),
-                  }))
-                }
-              >
-                <FilterTable
-                  filters={activeGroup.filters}
-                  onChange={(filters) => updateActiveGroup((group) => ({ ...group, filters }))}
-                />
-              </RuleSection>
-            ) : null}
+                {activeGroup.filters.length > 0 ? (
+                  <RuleSection
+                    title="URL filters"
+                    checked={activeGroup.filters.some((filter) => filter.enabled)}
+                    badge={
+                      activeGroup.filters.some((filter) => filter.enabled)
+                        ? 'limited'
+                        : 'all requests'
+                    }
+                    onToggle={(enabled) => {
+                      updateActiveGroup((group) => ({
+                        ...group,
+                        filters: group.filters.map((filter) => ({ ...filter, enabled })),
+                      }));
+                    }}
+                    onAdd={() => {
+                      void addCurrentHostFilter((filter) => {
+                        updateActiveGroup((group) => ({
+                          ...group,
+                          filters: [...group.filters, filter],
+                        }));
+                      });
+                    }}
+                    onClear={() => updateActiveGroup((group) => ({ ...group, filters: [] }))}
+                    onSort={() =>
+                      updateActiveGroup((group) => ({
+                        ...group,
+                        filters: sortFilters(group.filters),
+                      }))
+                    }
+                  >
+                    <FilterTable
+                      filters={activeGroup.filters}
+                      onChange={(filters) => updateActiveGroup((group) => ({ ...group, filters }))}
+                    />
+                  </RuleSection>
+                ) : null}
 
-            {activeGroup.redirects.length > 0 ? (
-              <RuleSection
-                title="URL redirects"
-                checked={activeGroup.redirects.some((redirect) => redirect.enabled)}
-                badge={
-                  activeGroup.filters.some((filter) => filter.enabled && filter.pattern.trim())
-                    ? `${countEnabledRedirects(activeGroup.redirects)} active`
-                    : 'needs filter'
-                }
-                onToggle={(enabled) => {
-                  updateActiveGroup((group) => ({
-                    ...group,
-                    redirects: group.redirects.map((redirect) => ({ ...redirect, enabled })),
-                  }));
-                }}
-                onAdd={() => {
-                  updateActiveGroup((group) => ({
-                    ...group,
-                    redirects: [...group.redirects, createRedirect()],
-                  }));
-                }}
-                onClear={() => updateActiveGroup((group) => ({ ...group, redirects: [] }))}
-                onSort={() =>
-                  updateActiveGroup((group) => ({
-                    ...group,
-                    redirects: sortRedirects(group.redirects),
-                  }))
-                }
-              >
-                <RedirectTable
-                  redirects={activeGroup.redirects}
-                  hasEnabledFilter={activeGroup.filters.some(
-                    (filter) => filter.enabled && filter.pattern.trim(),
-                  )}
-                  onChange={(redirects) => updateActiveGroup((group) => ({ ...group, redirects }))}
-                />
-              </RuleSection>
-            ) : null}
+                {activeGroup.redirects.length > 0 ? (
+                  <RuleSection
+                    title="URL redirects"
+                    checked={activeGroup.redirects.some((redirect) => redirect.enabled)}
+                    badge={
+                      activeGroup.filters.some((filter) => filter.enabled && filter.pattern.trim())
+                        ? `${countEnabledRedirects(activeGroup.redirects)} active`
+                        : 'needs filter'
+                    }
+                    onToggle={(enabled) => {
+                      updateActiveGroup((group) => ({
+                        ...group,
+                        redirects: group.redirects.map((redirect) => ({ ...redirect, enabled })),
+                      }));
+                    }}
+                    onAdd={() => {
+                      updateActiveGroup((group) => ({
+                        ...group,
+                        redirects: [...group.redirects, createRedirect()],
+                      }));
+                    }}
+                    onClear={() => updateActiveGroup((group) => ({ ...group, redirects: [] }))}
+                    onSort={() =>
+                      updateActiveGroup((group) => ({
+                        ...group,
+                        redirects: sortRedirects(group.redirects),
+                      }))
+                    }
+                  >
+                    <RedirectTable
+                      redirects={activeGroup.redirects}
+                      hasEnabledFilter={activeGroup.filters.some(
+                        (filter) => filter.enabled && filter.pattern.trim(),
+                      )}
+                      onChange={(redirects) =>
+                        updateActiveGroup((group) => ({ ...group, redirects }))
+                      }
+                    />
+                  </RuleSection>
+                ) : null}
 
-            {isResourceFilterVisible(activeGroup.resourceTypes) ? (
-              <RuleSection
-                title="Resource types"
-                checked={activeGroup.resourceTypes.length > 0}
-                badge={
-                  activeGroup.resourceTypes.length === RESOURCE_TYPES.length
-                    ? 'all'
-                    : `${activeGroup.resourceTypes.length} active`
-                }
-                onToggle={(enabled) => {
-                  updateActiveGroup((group) => ({
-                    ...group,
-                    resourceTypes: enabled ? DEFAULT_RESOURCE_TYPES : [],
-                  }));
-                }}
-                onAdd={() => {
-                  updateActiveGroup((group) => ({
-                    ...group,
-                    resourceTypes: ['main_frame'],
-                  }));
-                }}
-                onClear={() =>
-                  updateActiveGroup((group) => ({
-                    ...group,
-                    resourceTypes: DEFAULT_RESOURCE_TYPES,
-                  }))
-                }
-                onSort={() =>
-                  updateActiveGroup((group) => ({
-                    ...group,
-                    resourceTypes: sortResourceTypes(group.resourceTypes),
-                  }))
-                }
-              >
-                <ResourceTypeGrid
-                  resourceTypes={activeGroup.resourceTypes}
-                  onChange={(resourceTypes) =>
-                    updateActiveGroup((group) => ({ ...group, resourceTypes }))
-                  }
-                />
-              </RuleSection>
-            ) : null}
+                {isResourceFilterVisible(activeGroup.resourceTypes) ? (
+                  <RuleSection
+                    title="Resource types"
+                    checked={activeGroup.resourceTypes.length > 0}
+                    badge={
+                      activeGroup.resourceTypes.length === RESOURCE_TYPES.length
+                        ? 'all'
+                        : `${activeGroup.resourceTypes.length} active`
+                    }
+                    onToggle={(enabled) => {
+                      updateActiveGroup((group) => ({
+                        ...group,
+                        resourceTypes: enabled ? DEFAULT_RESOURCE_TYPES : [],
+                      }));
+                    }}
+                    onAdd={() => {
+                      updateActiveGroup((group) => ({
+                        ...group,
+                        resourceTypes: ['main_frame'],
+                      }));
+                    }}
+                    onClear={() =>
+                      updateActiveGroup((group) => ({
+                        ...group,
+                        resourceTypes: DEFAULT_RESOURCE_TYPES,
+                      }))
+                    }
+                    onSort={() =>
+                      updateActiveGroup((group) => ({
+                        ...group,
+                        resourceTypes: sortResourceTypes(group.resourceTypes),
+                      }))
+                    }
+                  >
+                    <ResourceTypeGrid
+                      resourceTypes={activeGroup.resourceTypes}
+                      onChange={(resourceTypes) =>
+                        updateActiveGroup((group) => ({ ...group, resourceTypes }))
+                      }
+                    />
+                  </RuleSection>
+                ) : null}
+              </AnimatePresence>
+            </LayoutGroup>
 
             <ApplyNotice
               ruleCount={localRuleCount}
@@ -610,7 +622,7 @@ export function ModHeaderApp({ surface }: Props) {
             />
           </div>
         </section>
-      </div>
+      </motion.div>
       {actionPickerMode ? (
         <ActionPicker
           mode={actionPickerMode}
@@ -638,7 +650,7 @@ type ProfileRailProps = {
 
 function ProfileRail({ groups, activeGroupId, onSelect, onAdd }: ProfileRailProps) {
   return (
-    <aside className="flex w-14 shrink-0 flex-col border-r border-border bg-secondary max-[480px]:w-12">
+    <aside className="profile-rail flex w-14 shrink-0 flex-col border-r border-border bg-secondary max-[480px]:w-12">
       <Button
         aria-label="Add profile"
         className="motion-icon-button h-11 w-full rounded-none border-b border-border text-header-blue"
@@ -654,9 +666,9 @@ function ProfileRail({ groups, activeGroupId, onSelect, onAdd }: ProfileRailProp
           <Button
             key={group.id}
             className={cn(
-              'motion-icon-button relative h-10 flex-col gap-0.5 rounded-md border p-0 text-xs',
+              'profile-card motion-icon-button relative h-10 flex-col gap-0.5 rounded-md border p-0 text-xs',
               group.id === activeGroupId
-                ? 'border-primary bg-primary text-primary-foreground'
+                ? 'profile-card-active border-primary bg-primary text-primary-foreground'
                 : 'border-border bg-background text-muted-foreground hover:bg-accent hover:text-accent-foreground',
             )}
             variant="ghost"
@@ -704,18 +716,20 @@ function HeaderBar({
   onUndo,
 }: HeaderBarProps) {
   return (
-    <header className="flex h-11 shrink-0 items-center gap-2 bg-header-green px-3 text-white">
-      <span className="flex size-8 shrink-0 items-center justify-center border border-white/70 text-base font-semibold">
+    <header className="command-bar flex h-11 shrink-0 items-center gap-2 bg-header-green px-3 text-white">
+      <span className="profile-index flex size-8 shrink-0 items-center justify-center border border-white/70 text-base font-semibold">
         {groupNumber}
       </span>
       <Input
         aria-label="Profile name"
-        className="h-9 min-w-0 flex-1 border-white/35 px-0 text-lg font-medium text-white placeholder:text-white/70 focus:border-white"
+        className="profile-name-input h-9 min-w-0 flex-1 border-white/35 px-0 text-lg font-medium text-white placeholder:text-white/70 focus:border-white"
         value={group.name}
         onChange={(event) => onChangeName(event.target.value)}
       />
       <div className="flex items-center gap-1.5">
-        <Badge className="h-6 bg-white/15 px-2 text-white">{statusLabel(status, ruleCount)}</Badge>
+        <Badge className="rule-count-badge h-6 bg-white/15 px-2 text-white">
+          {statusLabel(status, ruleCount)}
+        </Badge>
         <Switch
           aria-label="Enable group"
           checked={group.enabled}
@@ -793,8 +807,15 @@ function RuleSection({
       : badge;
 
   return (
-    <section className="motion-section border-b border-border">
-      <div className="flex h-9 items-center gap-2 bg-secondary px-3 max-[480px]:h-auto max-[480px]:min-h-9 max-[480px]:flex-wrap max-[480px]:py-1.5">
+    <motion.section
+      layout
+      exit={{ opacity: 0, y: -6, transition: { duration: 0.12 } }}
+      initial={{ opacity: 0, y: 8 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+      className="motion-section border-b border-border"
+    >
+      <div className="section-toolbar flex h-9 items-center gap-2 bg-secondary px-3 max-[480px]:h-auto max-[480px]:min-h-9 max-[480px]:flex-wrap max-[480px]:py-1.5">
         <Checkbox
           aria-label={`Enable ${title}`}
           checked={checked}
@@ -838,7 +859,7 @@ function RuleSection({
         </Button>
       </div>
       {children}
-    </section>
+    </motion.section>
   );
 }
 
@@ -868,7 +889,11 @@ function ActionPicker({
   onAddResourceFilter,
 }: ActionPickerProps) {
   return (
-    <div
+    <motion.div
+      initial={{ opacity: 0, scale: 0.985, y: 6 }}
+      animate={{ opacity: 1, scale: 1, y: 0 }}
+      exit={{ opacity: 0, scale: 0.985, y: 4 }}
+      transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
       className="motion-picker absolute inset-0 z-10 flex bg-background/95 backdrop-blur-sm"
       data-testid="action-picker"
     >
@@ -878,7 +903,7 @@ function ActionPicker({
             type="button"
             variant="ghost"
             className={cn(
-              'h-full rounded-none border-b-2 text-xs uppercase tracking-[0.24em] text-muted-foreground',
+              'relative h-full rounded-none border-b-2 text-xs uppercase tracking-[0.24em] text-muted-foreground',
               mode === 'mods'
                 ? 'border-primary bg-secondary text-primary'
                 : 'border-transparent hover:bg-secondary',
@@ -886,12 +911,18 @@ function ActionPicker({
             onClick={() => onModeChange('mods')}
           >
             Mods
+            {mode === 'mods' ? (
+              <motion.span
+                layoutId="picker-tab-indicator"
+                className="absolute inset-x-3 bottom-0 h-px bg-primary"
+              />
+            ) : null}
           </Button>
           <Button
             type="button"
             variant="ghost"
             className={cn(
-              'h-full rounded-none border-b-2 text-xs uppercase tracking-[0.24em] text-muted-foreground',
+              'relative h-full rounded-none border-b-2 text-xs uppercase tracking-[0.24em] text-muted-foreground',
               mode === 'filters'
                 ? 'border-primary bg-secondary text-primary'
                 : 'border-transparent hover:bg-secondary',
@@ -899,6 +930,12 @@ function ActionPicker({
             onClick={() => onModeChange('filters')}
           >
             Filters
+            {mode === 'filters' ? (
+              <motion.span
+                layoutId="picker-tab-indicator"
+                className="absolute inset-x-3 bottom-0 h-px bg-primary"
+              />
+            ) : null}
           </Button>
         </div>
         <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
@@ -997,7 +1034,7 @@ function ActionPicker({
       >
         <X aria-hidden="true" data-icon="inline-start" />
       </Button>
-    </div>
+    </motion.div>
   );
 }
 
@@ -1023,28 +1060,30 @@ function ActionItem({
   onSelect,
 }: ActionItemProps) {
   return (
-    <Button
-      className="motion-action-item h-auto justify-start gap-3 rounded-md px-3 py-2.5 text-left disabled:opacity-35"
-      disabled={disabled}
-      type="button"
-      variant="ghost"
-      onClick={onSelect}
-    >
-      <Icon aria-hidden={true} className="size-6 shrink-0 text-foreground" />
-      <span className="min-w-0 flex-1">
-        <span className="flex items-center gap-2 text-[15px] font-medium leading-5 text-foreground">
-          <span className="truncate">{title}</span>
-          {popular ? (
-            <Badge className="h-5 rounded-full bg-red-600 px-2 text-[10px] uppercase text-white">
-              Popular
-            </Badge>
-          ) : null}
+    <motion.div layout initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0 }}>
+      <Button
+        className="motion-action-item h-auto justify-start gap-3 rounded-md px-3 py-2.5 text-left disabled:opacity-35"
+        disabled={disabled}
+        type="button"
+        variant="ghost"
+        onClick={onSelect}
+      >
+        <Icon aria-hidden={true} className="size-6 shrink-0 text-foreground" />
+        <span className="min-w-0 flex-1">
+          <span className="flex items-center gap-2 text-[15px] font-medium leading-5 text-foreground">
+            <span className="truncate">{title}</span>
+            {popular ? (
+              <Badge className="h-5 rounded-full bg-red-600 px-2 text-[10px] uppercase text-white">
+                Popular
+              </Badge>
+            ) : null}
+          </span>
+          <span className="block truncate text-xs font-normal leading-5 text-muted-foreground">
+            {description}
+          </span>
         </span>
-        <span className="block truncate text-xs font-normal leading-5 text-muted-foreground">
-          {description}
-        </span>
-      </span>
-    </Button>
+      </Button>
+    </motion.div>
   );
 }
 
@@ -1428,7 +1467,7 @@ function ApplyNotice({
   onCloseTransfer,
 }: ApplyNoticeProps) {
   return (
-    <div className="flex flex-col gap-3 bg-secondary px-3 py-3 text-sm">
+    <div className="workspace-footer flex flex-col gap-3 bg-secondary px-3 py-3 text-sm">
       <div className="flex flex-wrap items-center gap-2">
         <Button type="button" size="sm" onClick={onAddRequestHeader}>
           <ListPlus aria-hidden="true" data-icon="inline-start" />
