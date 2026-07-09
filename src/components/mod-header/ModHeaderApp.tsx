@@ -351,6 +351,7 @@ export function ModHeaderApp({ surface }: Props) {
               <AnimatePresence initial={false} mode="popLayout">
                 {activeGroup.requestHeaders.length > 0 ? (
                   <RuleSection
+                    key="request-headers"
                     title="Request headers"
                     checked={activeGroup.requestHeaders.some((header) => header.enabled)}
                     badge={`${countEnabled(activeGroup.requestHeaders)} active`}
@@ -389,6 +390,7 @@ export function ModHeaderApp({ surface }: Props) {
 
                 {activeGroup.responseHeaders.length > 0 ? (
                   <RuleSection
+                    key="response-headers"
                     title="Response headers"
                     checked={activeGroup.responseHeaders.some((header) => header.enabled)}
                     badge={`${countEnabled(activeGroup.responseHeaders)} active`}
@@ -429,6 +431,7 @@ export function ModHeaderApp({ surface }: Props) {
 
                 {hasCookieHeaders(activeGroup) ? (
                   <RuleSection
+                    key="cookie-headers"
                     title="Cookie headers"
                     checked={hasEnabledCookieHeaders(activeGroup)}
                     badge={`${countCookieHeaders(activeGroup)} active`}
@@ -485,6 +488,7 @@ export function ModHeaderApp({ surface }: Props) {
 
                 {activeGroup.filters.length > 0 ? (
                   <RuleSection
+                    key="url-filters"
                     title="URL filters"
                     checked={activeGroup.filters.some((filter) => filter.enabled)}
                     badge={
@@ -523,6 +527,7 @@ export function ModHeaderApp({ surface }: Props) {
 
                 {activeGroup.redirects.length > 0 ? (
                   <RuleSection
+                    key="url-redirects"
                     title="URL redirects"
                     checked={activeGroup.redirects.some((redirect) => redirect.enabled)}
                     badge={
@@ -564,6 +569,7 @@ export function ModHeaderApp({ surface }: Props) {
 
                 {isResourceFilterVisible(activeGroup.resourceTypes) ? (
                   <RuleSection
+                    key="resource-types"
                     title="Resource types"
                     checked={activeGroup.resourceTypes.length > 0}
                     badge={
