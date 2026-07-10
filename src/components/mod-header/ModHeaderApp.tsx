@@ -44,6 +44,7 @@ import type {
   UrlRedirect,
 } from '@/lib/types';
 import { cn } from '@/lib/utils';
+import { groupViewKey } from './group-view-key';
 
 type Surface = 'popup' | 'options';
 
@@ -346,7 +347,10 @@ export function ModHeaderApp({ surface }: Props) {
             removeDisabled={state.groups.length === 1}
           />
 
-          <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden">
+          <div
+            key={groupViewKey(activeGroup.id)}
+            className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden"
+          >
             <LayoutGroup id="rule-sections">
               <AnimatePresence initial={false} mode="popLayout">
                 {activeGroup.requestHeaders.length > 0 ? (
