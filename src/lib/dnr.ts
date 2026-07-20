@@ -1,10 +1,37 @@
 import type {
+  HeaderGroup,
   HeaderState,
   RequestHeaderEntry,
   ResourceType,
   UrlFilter,
   UrlRedirect,
 } from './types';
+
+type HeaderTarget = 'request' | 'response';
+
+const REQUEST_APPEND_HEADERS = new Set([
+  'accept',
+  'accept-encoding',
+  'accept-language',
+  'access-control-request-headers',
+  'cache-control',
+  'connection',
+  'content-language',
+  'cookie',
+  'forwarded',
+  'if-match',
+  'if-none-match',
+  'keep-alive',
+  'range',
+  'te',
+  'trailer',
+  'transfer-encoding',
+  'upgrade',
+  'user-agent',
+  'via',
+  'want-digest',
+  'x-forwarded-for',
+]);
 
 export function compileDynamicRules(state: HeaderState): chrome.declarativeNetRequest.Rule[] {
   const rules: chrome.declarativeNetRequest.Rule[] = [];
@@ -14,7 +41,7 @@ export function compileDynamicRules(state: HeaderState): chrome.declarativeNetRe
     if (!group.enabled) return;
     if (group.resourceTypes.length === 0) return;
 
-    const filters = group.filters.filter(isUsableFilter);
+    const filters = buildFilterTargets(group.filters);
     const targets = filters.length > 0 ? filters : [undefined];
 
     appendHeaderRules({
@@ -90,15 +117,32 @@ function appendRedirectRules({
   });
 }
 
-export function countEnabledHeaders(state: HeaderState): number {
-  return state.groups.reduce((count, group) => {
-    if (!group.enabled) return count;
-    return (
-      count +
-      group.requestHeaders.filter(isUsableHeader).length +
-      group.responseHeaders.filter(isUsableHeader).length
-    );
-  }, 0);
+export function countEnabledGroupRules(group: HeaderGroup): number {
+  if (!group.enabled || group.resourceTypes.length === 0) return 0;
+
+  const headerCount =
+    countEnabledHeaderEntries(group.requestHeaders, 'request') +
+    countEnabledHeaderEntries(group.responseHeaders, 'response');
+  const redirectCount = group.filters.some(isUsableFilter)
+    ? countEnabledRedirectEntries(group.redirects)
+    : 0;
+
+  return headerCount + redirectCount;
+}
+
+export function countEnabledRules(state: HeaderState): number {
+  return state.groups.reduce((count, group) => count + countEnabledGroupRules(group), 0);
+}
+
+export function countEnabledHeaderEntries(
+  headers: RequestHeaderEntry[],
+  target: HeaderTarget,
+): number {
+  return headers.filter((header) => isUsableHeader(header, target)).length;
+}
+
+export function countEnabledRedirectEntries(redirects: UrlRedirect[]): number {
+  return redirects.filter(isUsableRedirect).length;
 }
 
 type AppendHeaderRulesOptions = {
@@ -120,33 +164,76 @@ function appendHeaderRules({
   target,
   resourceTypes,
 }: AppendHeaderRulesOptions) {
-  headers.filter(isUsableHeader).forEach((header, headerIndex) => {
-    targets.forEach((filter) => {
-      rules.push({
-        id: ruleId,
-        priority: 10000 - groupIndex * 100 - headerIndex,
-        action: {
-          type: 'modifyHeaders',
-          ...(target === 'request'
-            ? { requestHeaders: [toHeaderModification(header)] }
-            : { responseHeaders: [toHeaderModification(header)] }),
-        },
-        condition: toRuleCondition(filter, resourceTypes),
+  headers
+    .filter((header) => isUsableHeader(header, target))
+    .forEach((header, headerIndex) => {
+      targets.forEach((filter) => {
+        rules.push({
+          id: ruleId,
+          priority: 10000 - groupIndex * 100 - headerIndex,
+          action: {
+            type: 'modifyHeaders',
+            ...(target === 'request'
+              ? { requestHeaders: [toHeaderModification(header, target)] }
+              : { responseHeaders: [toHeaderModification(header, target)] }),
+          },
+          condition: toRuleCondition(filter, resourceTypes),
+        });
+        ruleId += 1;
       });
-      ruleId += 1;
     });
-  });
 }
 
-function isUsableHeader(header: RequestHeaderEntry): boolean {
+function isUsableHeader(header: RequestHeaderEntry, target: HeaderTarget): boolean {
   if (!header.enabled) return false;
   if (!header.name.trim()) return false;
   if (header.operation !== 'remove' && !header.value.trim()) return false;
+  if (
+    target === 'request' &&
+    header.operation === 'append' &&
+    !isRequestHeaderAppendSupported(header.name)
+  ) {
+    return false;
+  }
   return true;
+}
+
+export function isRequestHeaderAppendSupported(name: string): boolean {
+  return REQUEST_APPEND_HEADERS.has(name.trim().toLowerCase());
 }
 
 function isUsableFilter(filter: UrlFilter): boolean {
   return filter.enabled && filter.pattern.trim().length > 0;
+}
+
+function buildFilterTargets(filters: UrlFilter[]): UrlFilter[] {
+  const usableFilters = filters.filter(isUsableFilter);
+  const regexPatterns = [
+    ...new Set(
+      usableFilters
+        .map((filter) => filter.pattern.trim())
+        .filter((pattern) => isRegexPattern(pattern)),
+    ),
+  ];
+  const combinedRegex =
+    regexPatterns.length === 1
+      ? regexPatterns[0]
+      : regexPatterns.map((pattern) => `(${pattern})`).join('|');
+  const seenUrlFilters = new Set<string>();
+  let addedRegex = false;
+
+  return usableFilters.flatMap((filter) => {
+    const pattern = filter.pattern.trim();
+    if (isRegexPattern(pattern)) {
+      if (addedRegex) return [];
+      addedRegex = true;
+      return [{ ...filter, pattern: combinedRegex }];
+    }
+
+    if (seenUrlFilters.has(pattern)) return [];
+    seenUrlFilters.add(pattern);
+    return [{ ...filter, pattern }];
+  });
 }
 
 function isUsableRedirect(redirect: UrlRedirect): boolean {
@@ -164,16 +251,22 @@ function isAbsoluteHttpUrl(value: string): boolean {
 
 function toHeaderModification(
   header: RequestHeaderEntry,
+  target: HeaderTarget,
 ): chrome.declarativeNetRequest.ModifyHeaderInfo {
+  const name =
+    target === 'request' && header.operation === 'append'
+      ? header.name.trim().toLowerCase()
+      : header.name.trim();
+
   if (header.operation === 'remove') {
     return {
-      header: header.name.trim(),
+      header: name,
       operation: 'remove',
     };
   }
 
   return {
-    header: header.name.trim(),
+    header: name,
     operation: header.operation,
     value: header.value,
   };
@@ -207,5 +300,5 @@ function applyFilterCondition(
 }
 
 function isRegexPattern(pattern: string): boolean {
-  return pattern.startsWith('^') || pattern.startsWith('.*');
+  return !pattern.startsWith('|');
 }

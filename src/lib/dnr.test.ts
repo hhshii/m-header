@@ -1,7 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { compileDynamicRules, countEnabledHeaders } from './dnr';
+import {
+  compileDynamicRules,
+  countEnabledGroupRules,
+  countEnabledHeaderEntries,
+  countEnabledRules,
+  isRequestHeaderAppendSupported,
+} from './dnr';
 import { DEFAULT_RESOURCE_TYPES } from './resource-types';
-import type { HeaderState } from './types';
+import type { HeaderGroup, HeaderState } from './types';
 
 describe('compileDynamicRules', () => {
   it('builds one request-header rule for each enabled filter target', () => {
@@ -42,6 +48,73 @@ describe('compileDynamicRules', () => {
       '||example.com/',
       '|https://api.example.test/',
     ]);
+  });
+
+  it('combines regex filters so an append modification can only run once per request', () => {
+    const state: HeaderState = {
+      activeGroupId: 'g1',
+      groups: [
+        createGroup({
+          requestHeaders: [
+            {
+              id: 'h1',
+              enabled: true,
+              name: 'Cookie',
+              value: 'debug=true',
+              operation: 'append',
+            },
+          ],
+          filters: [
+            { id: 'f1', enabled: true, pattern: '^https://example\\.com/' },
+            { id: 'f2', enabled: true, pattern: '^https://example\\.com/api/' },
+          ],
+        }),
+      ],
+    };
+
+    const rules = compileDynamicRules(state);
+
+    expect(rules).toHaveLength(1);
+    expect(rules[0].condition.regexFilter).toBe(
+      '(^https://example\\.com/)|(^https://example\\.com/api/)',
+    );
+    expect(rules[0].action.requestHeaders).toEqual([
+      { header: 'cookie', operation: 'append', value: 'debug=true' },
+    ]);
+  });
+
+  it('skips unsupported request appends without blocking response appends', () => {
+    const group = createGroup({
+      requestHeaders: [
+        {
+          id: 'h1',
+          enabled: true,
+          name: 'X-Unsupported',
+          value: 'request',
+          operation: 'append',
+        },
+      ],
+      responseHeaders: [
+        {
+          id: 'h2',
+          enabled: true,
+          name: 'X-Supported',
+          value: 'response',
+          operation: 'append',
+        },
+      ],
+    });
+
+    const rules = compileDynamicRules({ activeGroupId: group.id, groups: [group] });
+
+    expect(rules).toHaveLength(1);
+    expect(rules[0].action.requestHeaders).toBeUndefined();
+    expect(rules[0].action.responseHeaders).toEqual([
+      { header: 'X-Supported', operation: 'append', value: 'response' },
+    ]);
+    expect(countEnabledGroupRules(group)).toBe(1);
+    expect(isRequestHeaderAppendSupported('Cookie')).toBe(true);
+    expect(isRequestHeaderAppendSupported('X-Unsupported')).toBe(false);
   });
 
   it('uses all requests when a group has no enabled filters', () => {
@@ -148,7 +221,7 @@ describe('compileDynamicRules', () => {
     const rules = compileDynamicRules(state);
 
     expect(rules).toHaveLength(1);
-    expect(countEnabledHeaders(state)).toBe(1);
+    expect(countEnabledRules(state)).toBe(1);
     expect(rules[0].action.requestHeaders).toEqual([{ header: 'Cookie', operation: 'remove' }]);
   });
 
@@ -240,7 +313,7 @@ describe('compileDynamicRules', () => {
       { header: 'X-Response-Test', operation: 'set', value: 'response' },
     ]);
     expect(rules[1].action.requestHeaders).toBeUndefined();
-    expect(countEnabledHeaders(state)).toBe(2);
+    expect(countEnabledRules(state)).toBe(2);
   });
 
   it('builds redirect rules only when filters and absolute targets are enabled', () => {
@@ -365,3 +438,97 @@ describe('compileDynamicRules', () => {
     expect(compileDynamicRules(state)).toEqual([]);
   });
 });
+
+describe('countEnabledGroupRules', () => {
+  it('counts one enabled header once when it targets multiple filters', () => {
+    const group = createGroup({
+      requestHeaders: [{ id: 'h1', enabled: true, name: 'X-Test', value: 'yes', operation: 'set' }],
+      filters: [
+        { id: 'f1', enabled: true, pattern: '||example.com/' },
+        { id: 'f2', enabled: true, pattern: '||example.test/' },
+      ],
+    });
+
+    expect(countEnabledGroupRules(group)).toBe(1);
+  });
+
+  it('does not count enabled headers until their required fields are complete', () => {
+    const headers = [
+      { id: 'h1', enabled: true, name: '', value: 'yes', operation: 'set' as const },
+      { id: 'h2', enabled: true, name: 'X-Missing', value: '', operation: 'append' as const },
+      { id: 'h3', enabled: true, name: 'X-Remove', value: '', operation: 'remove' as const },
+    ];
+
+    expect(countEnabledHeaderEntries(headers, 'request')).toBe(1);
+  });
+
+  it('returns zero when the group cannot apply rules', () => {
+    const disabledGroup = createGroup({
+      enabled: false,
+      requestHeaders: [{ id: 'h1', enabled: true, name: 'X-Test', value: 'yes', operation: 'set' }],
+    });
+    const noResourcesGroup = createGroup({
+      resourceTypes: [],
+      requestHeaders: [{ id: 'h1', enabled: true, name: 'X-Test', value: 'yes', operation: 'set' }],
+    });
+
+    expect(countEnabledGroupRules(disabledGroup)).toBe(0);
+    expect(countEnabledGroupRules(noResourcesGroup)).toBe(0);
+  });
+
+  it('counts a valid redirect only when at least one URL filter can scope it', () => {
+    const group = createGroup({
+      redirects: [
+        { id: 'r1', enabled: true, targetUrl: 'https://example.org/replacement' },
+        { id: 'r2', enabled: true, targetUrl: '/relative-path' },
+      ],
+      filters: [{ id: 'f1', enabled: true, pattern: '||example.com/' }],
+    });
+
+    expect(countEnabledGroupRules(group)).toBe(1);
+    expect(countEnabledGroupRules({ ...group, filters: [] })).toBe(0);
+  });
+});
+
+describe('countEnabledRules', () => {
+  it('counts effective mods across enabled groups without counting filter expansion', () => {
+    const state: HeaderState = {
+      activeGroupId: 'g1',
+      groups: [
+        createGroup({
+          requestHeaders: [
+            { id: 'h1', enabled: true, name: 'X-Test', value: 'yes', operation: 'set' },
+          ],
+          redirects: [{ id: 'r1', enabled: true, targetUrl: 'https://example.org/replacement' }],
+          filters: [
+            { id: 'f1', enabled: true, pattern: '||example.com/' },
+            { id: 'f2', enabled: true, pattern: '||example.test/' },
+          ],
+        }),
+        createGroup({
+          id: 'g2',
+          enabled: false,
+          responseHeaders: [
+            { id: 'h2', enabled: true, name: 'X-Skip', value: 'yes', operation: 'set' },
+          ],
+        }),
+      ],
+    };
+
+    expect(countEnabledRules(state)).toBe(2);
+  });
+});
+
+function createGroup(overrides: Partial<HeaderGroup> = {}): HeaderGroup {
+  return {
+    id: 'g1',
+    name: 'Profile 1',
+    enabled: true,
+    requestHeaders: [],
+    responseHeaders: [],
+    filters: [],
+    redirects: [],
+    resourceTypes: DEFAULT_RESOURCE_TYPES,
+    ...overrides,
+  };
+}

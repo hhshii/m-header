@@ -26,6 +26,21 @@ export async function saveHeaderState(state: HeaderState): Promise<SaveResult> {
   return normalizeSaveResult(response);
 }
 
+export function subscribeHeaderState(listener: (state: HeaderState) => void): () => void {
+  if (!hasChromeStorage() || !chrome.storage.onChanged) return () => undefined;
+
+  function handleStorageChange(
+    changes: Record<string, chrome.storage.StorageChange>,
+    areaName: string,
+  ) {
+    if (areaName !== 'local' || !(STORAGE_KEY in changes)) return;
+    listener(normalizeHeaderState(changes[STORAGE_KEY].newValue));
+  }
+
+  chrome.storage.onChanged.addListener(handleStorageChange);
+  return () => chrome.storage.onChanged.removeListener(handleStorageChange);
+}
+
 export async function ensureHeaderState(): Promise<HeaderState> {
   const state = await loadHeaderState();
   await saveHeaderState(state);

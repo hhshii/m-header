@@ -28,12 +28,18 @@ import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { getCurrentHostRegex } from '@/lib/current-host';
-import { compileDynamicRules } from '@/lib/dnr';
+import {
+  compileDynamicRules,
+  countEnabledGroupRules,
+  countEnabledHeaderEntries,
+  countEnabledRedirectEntries,
+  isRequestHeaderAppendSupported,
+} from '@/lib/dnr';
 import { createId } from '@/lib/ids';
 import { parsePortableState, stringifyPortableState } from '@/lib/portable-state';
 import { DEFAULT_RESOURCE_TYPES, RESOURCE_TYPES, resourceTypeLabel } from '@/lib/resource-types';
 import { DEFAULT_STATE } from '@/lib/sample-state';
-import { loadHeaderState, saveHeaderState } from '@/lib/storage';
+import { loadHeaderState, saveHeaderState, subscribeHeaderState } from '@/lib/storage';
 import type {
   HeaderGroup,
   HeaderOperation,
@@ -47,6 +53,7 @@ import { cn } from '@/lib/utils';
 import { groupViewKey } from './group-view-key';
 
 type Surface = 'popup' | 'options';
+type HeaderTarget = 'request' | 'response';
 
 type Props = {
   surface: Surface;
@@ -60,10 +67,10 @@ type HistoryState = {
 export function ModHeaderApp({ surface }: Props) {
   const [state, setState] = useState<HeaderState>(DEFAULT_STATE);
   const stateRef = useRef<HeaderState>(DEFAULT_STATE);
+  const skipNextSaveRef = useRef(false);
   const [history, setHistory] = useState<HistoryState>({ past: [], future: [] });
   const [loaded, setLoaded] = useState(false);
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
-  const [lastRuleCount, setLastRuleCount] = useState(0);
   const [transferMode, setTransferMode] = useState<'idle' | 'export' | 'import'>('idle');
   const [transferText, setTransferText] = useState('');
   const [transferMessage, setTransferMessage] = useState('');
@@ -85,20 +92,42 @@ export function ModHeaderApp({ surface }: Props) {
   useEffect(() => {
     if (!loaded) return;
 
+    return subscribeHeaderState((nextState) => {
+      if (JSON.stringify(nextState) === JSON.stringify(stateRef.current)) return;
+
+      skipNextSaveRef.current = true;
+      stateRef.current = nextState;
+      setHistory({ past: [], future: [] });
+      setState(nextState);
+      setSaveState('saved');
+    });
+  }, [loaded]);
+
+  useEffect(() => {
+    if (!loaded) return;
+    if (skipNextSaveRef.current) {
+      skipNextSaveRef.current = false;
+      return;
+    }
+
+    let cancelled = false;
     setSaveState('saving');
     const handle = window.setTimeout(() => {
       saveHeaderState(state)
         .then((result) => {
+          if (cancelled) return;
           setSaveState(result.ok ? 'saved' : 'error');
-          setLastRuleCount(result.ok ? result.ruleCount : compileDynamicRules(state).length);
         })
         .catch(() => {
+          if (cancelled) return;
           setSaveState('error');
-          setLastRuleCount(compileDynamicRules(state).length);
         });
     }, 300);
 
-    return () => window.clearTimeout(handle);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(handle);
+    };
   }, [loaded, state]);
 
   const activeGroup = useMemo(() => {
@@ -110,6 +139,7 @@ export function ModHeaderApp({ surface }: Props) {
   );
 
   const localRuleCount = useMemo(() => compileDynamicRules(state).length, [state]);
+  const activeRuleCount = useMemo(() => countEnabledGroupRules(activeGroup), [activeGroup]);
 
   function updateActiveGroup(updater: (group: HeaderGroup) => HeaderGroup) {
     updateGroup(activeGroup.id, updater);
@@ -336,7 +366,7 @@ export function ModHeaderApp({ surface }: Props) {
             group={activeGroup}
             groupNumber={activeGroupNumber}
             status={saveState}
-            ruleCount={lastRuleCount || localRuleCount}
+            ruleCount={activeRuleCount}
             onChangeName={(name) => updateActiveGroup((group) => ({ ...group, name }))}
             onToggle={(enabled) => updateActiveGroup((group) => ({ ...group, enabled }))}
             onOpenActionPicker={() => openActionPicker('mods')}
@@ -358,7 +388,7 @@ export function ModHeaderApp({ surface }: Props) {
                     key="request-headers"
                     title="Request headers"
                     checked={activeGroup.requestHeaders.some((header) => header.enabled)}
-                    badge={`${countEnabled(activeGroup.requestHeaders)} active`}
+                    badge={`${countEnabledHeaderEntries(activeGroup.requestHeaders, 'request')} active`}
                     onToggle={(enabled) => {
                       updateActiveGroup((group) => ({
                         ...group,
@@ -385,6 +415,7 @@ export function ModHeaderApp({ surface }: Props) {
                     <HeaderTable
                       addLabel="Add request header"
                       headers={activeGroup.requestHeaders}
+                      scope="request"
                       onChange={(requestHeaders) =>
                         updateActiveGroup((group) => ({ ...group, requestHeaders }))
                       }
@@ -397,7 +428,7 @@ export function ModHeaderApp({ surface }: Props) {
                     key="response-headers"
                     title="Response headers"
                     checked={activeGroup.responseHeaders.some((header) => header.enabled)}
-                    badge={`${countEnabled(activeGroup.responseHeaders)} active`}
+                    badge={`${countEnabledHeaderEntries(activeGroup.responseHeaders, 'response')} active`}
                     onToggle={(enabled) => {
                       updateActiveGroup((group) => ({
                         ...group,
@@ -426,6 +457,7 @@ export function ModHeaderApp({ surface }: Props) {
                     <HeaderTable
                       addLabel="Add response header"
                       headers={activeGroup.responseHeaders}
+                      scope="response"
                       onChange={(responseHeaders) =>
                         updateActiveGroup((group) => ({ ...group, responseHeaders }))
                       }
@@ -536,7 +568,7 @@ export function ModHeaderApp({ surface }: Props) {
                     checked={activeGroup.redirects.some((redirect) => redirect.enabled)}
                     badge={
                       activeGroup.filters.some((filter) => filter.enabled && filter.pattern.trim())
-                        ? `${countEnabledRedirects(activeGroup.redirects)} active`
+                        ? `${countEnabledRedirectEntries(activeGroup.redirects)} active`
                         : 'needs filter'
                     }
                     onToggle={(enabled) => {
@@ -1100,10 +1132,11 @@ function ActionItem({
 type HeaderTableProps = {
   addLabel: string;
   headers: RequestHeaderEntry[];
+  scope: HeaderTarget;
   onChange: (headers: RequestHeaderEntry[]) => void;
 };
 
-function HeaderTable({ addLabel, headers, onChange }: HeaderTableProps) {
+function HeaderTable({ addLabel, headers, scope, onChange }: HeaderTableProps) {
   if (headers.length === 0) {
     return (
       <Button
@@ -1161,7 +1194,12 @@ function HeaderTable({ addLabel, headers, onChange }: HeaderTableProps) {
             }
           >
             <option value="set">set</option>
-            <option value="append">append</option>
+            <option
+              value="append"
+              disabled={scope === 'request' && !isRequestHeaderAppendSupported(header.name)}
+            >
+              append
+            </option>
             <option value="remove">remove</option>
           </Select>
           <Input
@@ -1594,14 +1632,6 @@ function createRedirect(): UrlRedirect {
   };
 }
 
-function countEnabled(headers: RequestHeaderEntry[]): number {
-  return headers.filter((header) => header.enabled && header.name.trim()).length;
-}
-
-function countEnabledRedirects(redirects: UrlRedirect[]): number {
-  return redirects.filter((redirect) => redirect.enabled && redirect.targetUrl.trim()).length;
-}
-
 function hasEnabledCookieHeaders(group: HeaderGroup): boolean {
   return (
     group.requestHeaders.some((header) => isRequestCookieHeader(header) && header.enabled) ||
@@ -1618,10 +1648,8 @@ function hasCookieHeaders(group: HeaderGroup): boolean {
 
 function countCookieHeaders(group: HeaderGroup): number {
   return (
-    group.requestHeaders.filter((header) => isRequestCookieHeader(header) && header.enabled)
-      .length +
-    group.responseHeaders.filter((header) => isResponseSetCookieHeader(header) && header.enabled)
-      .length
+    countEnabledHeaderEntries(group.requestHeaders.filter(isRequestCookieHeader), 'request') +
+    countEnabledHeaderEntries(group.responseHeaders.filter(isResponseSetCookieHeader), 'response')
   );
 }
 

@@ -1,6 +1,14 @@
-import { compileDynamicRules } from './lib/dnr';
 import { loadHeaderState } from './lib/storage';
+import { createRuleSynchronizer } from './lib/rule-sync';
 import type { SaveResult } from './lib/types';
+
+const refreshDynamicRules = createRuleSynchronizer({
+  loadState: loadHeaderState,
+  getDynamicRules: () => chrome.declarativeNetRequest.getDynamicRules(),
+  updateDynamicRules: (options) => chrome.declarativeNetRequest.updateDynamicRules(options),
+  setBadgeText: (details) => chrome.action.setBadgeText(details),
+  setBadgeBackgroundColor: (details) => chrome.action.setBadgeBackgroundColor(details),
+});
 
 chrome.runtime.onInstalled.addListener(() => {
   void refreshDynamicRules();
@@ -25,19 +33,3 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
   return true;
 });
-
-async function refreshDynamicRules(): Promise<SaveResult> {
-  const state = await loadHeaderState();
-  const rules = compileDynamicRules(state);
-  const currentRules = await chrome.declarativeNetRequest.getDynamicRules();
-
-  await chrome.declarativeNetRequest.updateDynamicRules({
-    removeRuleIds: currentRules.map((rule) => rule.id),
-    addRules: rules,
-  });
-
-  await chrome.action.setBadgeText({ text: rules.length ? String(rules.length) : '' });
-  await chrome.action.setBadgeBackgroundColor({ color: '#0f62fe' });
-
-  return { ok: true, ruleCount: rules.length };
-}

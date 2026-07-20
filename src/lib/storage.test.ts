@@ -1,6 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_RESOURCE_TYPES } from './resource-types';
-import { normalizeHeaderState } from './storage';
+import { normalizeHeaderState, subscribeHeaderState } from './storage';
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 describe('normalizeHeaderState', () => {
   it('migrates legacy headers into requestHeaders and creates local responseHeaders', () => {
@@ -108,3 +112,66 @@ describe('normalizeHeaderState', () => {
     expect(state.groups[0].resourceTypes).toEqual([]);
   });
 });
+
+describe('subscribeHeaderState', () => {
+  it('emits normalized state only for local changes to the extension storage key', () => {
+    const { emit } = stubChromeStorageChanges();
+    const listener = vi.fn();
+    subscribeHeaderState(listener);
+    const storedState = {
+      activeGroupId: 'g1',
+      groups: [
+        {
+          id: 'g1',
+          name: 'Remote',
+          enabled: true,
+          requestHeaders: [],
+          responseHeaders: [],
+          filters: [],
+          redirects: [],
+          resourceTypes: ['xmlhttprequest'],
+        },
+      ],
+    };
+
+    emit({ unrelated: { newValue: storedState } }, 'local');
+    emit({ mHeaderState: { newValue: storedState } }, 'sync');
+    emit({ mHeaderState: { newValue: storedState } }, 'local');
+
+    expect(listener).toHaveBeenCalledOnce();
+    expect(listener).toHaveBeenCalledWith(storedState);
+  });
+
+  it('removes its Chrome storage listener during cleanup', () => {
+    const { addedListener, removeListener } = stubChromeStorageChanges();
+
+    const unsubscribe = subscribeHeaderState(vi.fn());
+    unsubscribe();
+
+    expect(removeListener).toHaveBeenCalledWith(addedListener());
+  });
+});
+
+function stubChromeStorageChanges() {
+  let listener:
+    | ((changes: Record<string, chrome.storage.StorageChange>, areaName: string) => void)
+    | undefined;
+  const addListener = vi.fn((nextListener: typeof listener) => {
+    listener = nextListener;
+  });
+  const removeListener = vi.fn();
+
+  vi.stubGlobal('chrome', {
+    storage: {
+      local: {},
+      onChanged: { addListener, removeListener },
+    },
+  });
+
+  return {
+    addedListener: () => listener,
+    emit: (changes: Record<string, chrome.storage.StorageChange>, areaName: string) =>
+      listener?.(changes, areaName),
+    removeListener,
+  };
+}
