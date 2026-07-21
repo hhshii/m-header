@@ -29,6 +29,11 @@ import { Select } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { getCurrentHostRegex } from '@/lib/current-host';
 import {
+  createDebouncedSaver,
+  type DebouncedSaver,
+  type DebouncedSaveStatus,
+} from '@/lib/debounced-save';
+import {
   compileDynamicRules,
   countEnabledGroupRules,
   countEnabledHeaderEntries,
@@ -67,14 +72,26 @@ type HistoryState = {
 export function ModHeaderApp({ surface }: Props) {
   const [state, setState] = useState<HeaderState>(DEFAULT_STATE);
   const stateRef = useRef<HeaderState>(DEFAULT_STATE);
-  const skipNextSaveRef = useRef(false);
+  const sourceIdRef = useRef<string | null>(null);
   const [history, setHistory] = useState<HistoryState>({ past: [], future: [] });
   const [loaded, setLoaded] = useState(false);
-  const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
+  const [saveState, setSaveState] = useState<DebouncedSaveStatus>('idle');
   const [transferMode, setTransferMode] = useState<'idle' | 'export' | 'import'>('idle');
   const [transferText, setTransferText] = useState('');
   const [transferMessage, setTransferMessage] = useState('');
   const [actionPickerMode, setActionPickerMode] = useState<'mods' | 'filters' | null>(null);
+  const saverRef = useRef<DebouncedSaver<HeaderState> | null>(null);
+
+  if (!sourceIdRef.current) sourceIdRef.current = createId('editor');
+
+  if (!saverRef.current) {
+    saverRef.current = createDebouncedSaver({
+      delayMs: 450,
+      save: async (nextState) =>
+        (await saveHeaderState(nextState, { sourceId: sourceIdRef.current || undefined })).ok,
+      onStatus: setSaveState,
+    });
+  }
 
   useEffect(() => {
     let active = true;
@@ -92,10 +109,11 @@ export function ModHeaderApp({ surface }: Props) {
   useEffect(() => {
     if (!loaded) return;
 
-    return subscribeHeaderState((nextState) => {
+    return subscribeHeaderState((nextState, metadata) => {
+      if (metadata.sourceId === sourceIdRef.current) return;
       if (JSON.stringify(nextState) === JSON.stringify(stateRef.current)) return;
 
-      skipNextSaveRef.current = true;
+      saverRef.current?.cancelPending();
       stateRef.current = nextState;
       setHistory({ past: [], future: [] });
       setState(nextState);
@@ -104,31 +122,25 @@ export function ModHeaderApp({ surface }: Props) {
   }, [loaded]);
 
   useEffect(() => {
-    if (!loaded) return;
-    if (skipNextSaveRef.current) {
-      skipNextSaveRef.current = false;
-      return;
+    const saver = saverRef.current;
+
+    function flushPendingSave() {
+      void saver?.flush();
     }
 
-    let cancelled = false;
-    setSaveState('saving');
-    const handle = window.setTimeout(() => {
-      saveHeaderState(state)
-        .then((result) => {
-          if (cancelled) return;
-          setSaveState(result.ok ? 'saved' : 'error');
-        })
-        .catch(() => {
-          if (cancelled) return;
-          setSaveState('error');
-        });
-    }, 300);
+    function flushWhenHidden() {
+      if (document.visibilityState === 'hidden') flushPendingSave();
+    }
+
+    window.addEventListener('pagehide', flushPendingSave);
+    document.addEventListener('visibilitychange', flushWhenHidden);
 
     return () => {
-      cancelled = true;
-      window.clearTimeout(handle);
+      window.removeEventListener('pagehide', flushPendingSave);
+      document.removeEventListener('visibilitychange', flushWhenHidden);
+      void saver?.dispose();
     };
-  }, [loaded, state]);
+  }, []);
 
   const activeGroup = useMemo(() => {
     return state.groups.find((group) => group.id === state.activeGroupId) || state.groups[0];
@@ -149,6 +161,7 @@ export function ModHeaderApp({ surface }: Props) {
     const next = { ...stateRef.current, activeGroupId: groupId };
     stateRef.current = next;
     setState(next);
+    scheduleSave(next);
   }
 
   function updateGroup(groupId: string, updater: (group: HeaderGroup) => HeaderGroup) {
@@ -168,6 +181,7 @@ export function ModHeaderApp({ surface }: Props) {
       future: [],
     }));
     setState(next);
+    scheduleSave(next);
   }
 
   function undoLastChange() {
@@ -180,6 +194,12 @@ export function ModHeaderApp({ surface }: Props) {
     });
     stateRef.current = previous;
     setState(previous);
+    scheduleSave(previous);
+  }
+
+  function scheduleSave(nextState: HeaderState) {
+    if (!loaded) return;
+    saverRef.current?.schedule(nextState);
   }
 
   function addGroup() {
@@ -731,7 +751,7 @@ function ProfileRail({ groups, activeGroupId, onSelect, onAdd }: ProfileRailProp
 type HeaderBarProps = {
   group: HeaderGroup;
   groupNumber: number;
-  status: 'idle' | 'saving' | 'saved' | 'error';
+  status: DebouncedSaveStatus;
   ruleCount: number;
   removeDisabled: boolean;
   undoDisabled: boolean;
@@ -769,7 +789,13 @@ function HeaderBar({
         onChange={(event) => onChangeName(event.target.value)}
       />
       <div className="flex items-center gap-1.5">
-        <Badge className="rule-count-badge h-6 bg-white/15 px-2 text-white">
+        <Badge
+          aria-live="polite"
+          role="status"
+          data-save-status={status}
+          className="rule-count-badge h-6 min-w-[72px] justify-center gap-1.5 bg-white/15 px-2 text-white"
+        >
+          <span aria-hidden="true" className={cn('save-status-dot', `save-status-${status}`)} />
           {statusLabel(status, ruleCount)}
         </Badge>
         <Switch
@@ -1781,9 +1807,9 @@ function patchRedirect(
   );
 }
 
-function statusLabel(status: 'idle' | 'saving' | 'saved' | 'error', ruleCount: number): string {
+function statusLabel(status: DebouncedSaveStatus, ruleCount: number): string {
+  if (status === 'pending') return 'editing';
   if (status === 'saving') return 'saving';
-  if (status === 'error') return `${ruleCount} local`;
-  if (status === 'saved') return `${ruleCount} rules`;
-  return 'ready';
+  if (status === 'error') return 'save failed';
+  return `${ruleCount} rules`;
 }

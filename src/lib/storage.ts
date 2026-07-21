@@ -3,6 +3,21 @@ import { normalizeResourceTypes } from './resource-types';
 import type { HeaderOperation, HeaderState, SaveResult } from './types';
 
 const STORAGE_KEY = 'mHeaderState';
+const STORAGE_VERSION = 1;
+
+type StoredHeaderState = {
+  version: typeof STORAGE_VERSION;
+  sourceId?: string;
+  state: HeaderState;
+};
+
+type SaveHeaderStateOptions = {
+  sourceId?: string;
+};
+
+type HeaderStateChangeMetadata = {
+  sourceId?: string;
+};
 
 export async function loadHeaderState(): Promise<HeaderState> {
   if (!hasChromeStorage()) {
@@ -13,20 +28,26 @@ export async function loadHeaderState(): Promise<HeaderState> {
   return normalizeHeaderState(result[STORAGE_KEY]);
 }
 
-export async function saveHeaderState(state: HeaderState): Promise<SaveResult> {
+export async function saveHeaderState(
+  state: HeaderState,
+  options: SaveHeaderStateOptions = {},
+): Promise<SaveResult> {
   const normalized = normalizeHeaderState(state);
+  const stored = createStoredHeaderState(normalized, options.sourceId);
 
   if (!hasChromeStorage()) {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(normalized));
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(stored));
     return { ok: true, ruleCount: 0 };
   }
 
-  await chrome.storage.local.set({ [STORAGE_KEY]: normalized });
+  await chrome.storage.local.set({ [STORAGE_KEY]: stored });
   const response = await chrome.runtime.sendMessage({ type: 'M_HEADER_REFRESH_RULES' });
   return normalizeSaveResult(response);
 }
 
-export function subscribeHeaderState(listener: (state: HeaderState) => void): () => void {
+export function subscribeHeaderState(
+  listener: (state: HeaderState, metadata: HeaderStateChangeMetadata) => void,
+): () => void {
   if (!hasChromeStorage() || !chrome.storage.onChanged) return () => undefined;
 
   function handleStorageChange(
@@ -34,7 +55,8 @@ export function subscribeHeaderState(listener: (state: HeaderState) => void): ()
     areaName: string,
   ) {
     if (areaName !== 'local' || !(STORAGE_KEY in changes)) return;
-    listener(normalizeHeaderState(changes[STORAGE_KEY].newValue));
+    const stored = unwrapStoredHeaderState(changes[STORAGE_KEY].newValue);
+    listener(normalizeHeaderState(stored.state), { sourceId: stored.sourceId });
   }
 
   chrome.storage.onChanged.addListener(handleStorageChange);
@@ -63,7 +85,7 @@ function loadFromLocalStorage(): HeaderState {
 }
 
 export function normalizeHeaderState(value: unknown): HeaderState {
-  const candidate = value as Partial<HeaderState> | undefined;
+  const candidate = unwrapStoredHeaderState(value).state as Partial<HeaderState> | undefined;
   if (!candidate?.groups?.length) return DEFAULT_STATE;
 
   const groups = candidate.groups.map((group, index) => {
@@ -102,6 +124,23 @@ export function normalizeHeaderState(value: unknown): HeaderState {
     activeGroupId: groups.find((group) => group.id === candidate.activeGroupId)?.id || groups[0].id,
     groups,
   };
+}
+
+function createStoredHeaderState(state: HeaderState, sourceId?: string): StoredHeaderState {
+  return {
+    version: STORAGE_VERSION,
+    ...(sourceId ? { sourceId } : {}),
+    state,
+  };
+}
+
+function unwrapStoredHeaderState(value: unknown): { state: unknown; sourceId?: string } {
+  const candidate = value as Partial<StoredHeaderState> | undefined;
+  if (candidate?.version === STORAGE_VERSION && 'state' in candidate) {
+    return { state: candidate.state, sourceId: candidate.sourceId };
+  }
+
+  return { state: value };
 }
 
 function normalizeHeaders(value: unknown, groupIndex: number, scope: 'request' | 'response') {

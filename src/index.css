@@ -214,6 +214,41 @@ body.options-body {
   box-shadow: inset 0 1px 0 hsl(0 0% 100% / 0.07);
 }
 
+.save-status-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: hsl(var(--primary));
+  transition:
+    background-color 160ms ease,
+    opacity 160ms ease,
+    transform 160ms ease;
+}
+
+.save-status-idle,
+.save-status-saved {
+  background: #30d158;
+}
+
+.save-status-pending {
+  opacity: 0.72;
+}
+
+.save-status-saving {
+  animation: save-pulse 800ms ease-in-out infinite alternate;
+}
+
+.save-status-error {
+  background: #ff453a;
+}
+
+@keyframes save-pulse {
+  to {
+    opacity: 0.45;
+    transform: scale(0.8);
+  }
+}
+
 .section-toolbar {
   background: hsl(222 19% 13% / 0.96);
   box-shadow: inset 0 1px 0 hsl(0 0% 100% / 0.035);

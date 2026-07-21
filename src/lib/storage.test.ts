@@ -1,12 +1,36 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_RESOURCE_TYPES } from './resource-types';
-import { normalizeHeaderState, subscribeHeaderState } from './storage';
+import { normalizeHeaderState, saveHeaderState, subscribeHeaderState } from './storage';
 
 afterEach(() => {
   vi.unstubAllGlobals();
 });
 
 describe('normalizeHeaderState', () => {
+  it('loads the versioned storage envelope used to identify the writing editor', () => {
+    const state = normalizeHeaderState({
+      version: 1,
+      sourceId: 'editor-1',
+      state: {
+        activeGroupId: 'g1',
+        groups: [
+          {
+            id: 'g1',
+            name: 'Stored',
+            enabled: true,
+            requestHeaders: [],
+            responseHeaders: [],
+            filters: [],
+            redirects: [],
+            resourceTypes: ['xmlhttprequest'],
+          },
+        ],
+      },
+    });
+
+    expect(state.groups[0].name).toBe('Stored');
+  });
+
   it('migrates legacy headers into requestHeaders and creates local responseHeaders', () => {
     const state = normalizeHeaderState({
       activeGroupId: 'g1',
@@ -114,7 +138,7 @@ describe('normalizeHeaderState', () => {
 });
 
 describe('subscribeHeaderState', () => {
-  it('emits normalized state only for local changes to the extension storage key', () => {
+  it('emits normalized state and source only for local changes to the extension storage key', () => {
     const { emit } = stubChromeStorageChanges();
     const listener = vi.fn();
     subscribeHeaderState(listener);
@@ -136,10 +160,17 @@ describe('subscribeHeaderState', () => {
 
     emit({ unrelated: { newValue: storedState } }, 'local');
     emit({ mHeaderState: { newValue: storedState } }, 'sync');
-    emit({ mHeaderState: { newValue: storedState } }, 'local');
+    emit(
+      {
+        mHeaderState: {
+          newValue: { version: 1, sourceId: 'editor-2', state: storedState },
+        },
+      },
+      'local',
+    );
 
     expect(listener).toHaveBeenCalledOnce();
-    expect(listener).toHaveBeenCalledWith(storedState);
+    expect(listener).toHaveBeenCalledWith(storedState, { sourceId: 'editor-2' });
   });
 
   it('removes its Chrome storage listener during cleanup', () => {
@@ -149,6 +180,40 @@ describe('subscribeHeaderState', () => {
     unsubscribe();
 
     expect(removeListener).toHaveBeenCalledWith(addedListener());
+  });
+});
+
+describe('saveHeaderState', () => {
+  it('writes a source-aware envelope before asking the background worker to refresh rules', async () => {
+    const set = vi.fn().mockResolvedValue(undefined);
+    const sendMessage = vi.fn().mockResolvedValue({ ok: true, ruleCount: 2 });
+    vi.stubGlobal('chrome', {
+      storage: { local: { set } },
+      runtime: { sendMessage },
+    });
+    const state = normalizeHeaderState({
+      activeGroupId: 'g1',
+      groups: [
+        {
+          id: 'g1',
+          name: 'Saved',
+          enabled: true,
+          requestHeaders: [],
+          responseHeaders: [],
+          filters: [],
+          redirects: [],
+          resourceTypes: ['xmlhttprequest'],
+        },
+      ],
+    });
+
+    const result = await saveHeaderState(state, { sourceId: 'editor-1' });
+
+    expect(set).toHaveBeenCalledWith({
+      mHeaderState: { version: 1, sourceId: 'editor-1', state },
+    });
+    expect(sendMessage).toHaveBeenCalledWith({ type: 'M_HEADER_REFRESH_RULES' });
+    expect(result).toEqual({ ok: true, ruleCount: 2, error: undefined });
   });
 });
 

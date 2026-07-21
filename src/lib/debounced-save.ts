@@ -1,0 +1,106 @@
+export type DebouncedSaveStatus = 'idle' | 'pending' | 'saving' | 'saved' | 'error';
+
+type DebouncedSaverOptions<T> = {
+  delayMs: number;
+  save: (value: T) => Promise<boolean>;
+  onStatus?: (status: DebouncedSaveStatus) => void;
+};
+
+export type DebouncedSaver<T> = {
+  schedule: (value: T) => void;
+  cancelPending: () => void;
+  flush: () => Promise<void>;
+  dispose: () => Promise<void>;
+};
+
+export function createDebouncedSaver<T>({
+  delayMs,
+  save,
+  onStatus,
+}: DebouncedSaverOptions<T>): DebouncedSaver<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let pendingValue: T | undefined;
+  let hasPendingValue = false;
+  let pendingIsReady = false;
+  let inFlight: Promise<void> | undefined;
+
+  function notify(status: DebouncedSaveStatus) {
+    onStatus?.(status);
+  }
+
+  function clearDelay() {
+    if (timer === undefined) return;
+    clearTimeout(timer);
+    timer = undefined;
+  }
+
+  function schedule(value: T) {
+    clearDelay();
+    pendingValue = value;
+    hasPendingValue = true;
+    pendingIsReady = false;
+    notify('pending');
+
+    timer = setTimeout(() => {
+      timer = undefined;
+      pendingIsReady = true;
+      void startReadySave();
+    }, delayMs);
+  }
+
+  function cancelPending() {
+    clearDelay();
+    pendingValue = undefined;
+    hasPendingValue = false;
+    pendingIsReady = false;
+  }
+
+  function startReadySave(): Promise<void> {
+    if (inFlight) return inFlight;
+    if (!hasPendingValue || !pendingIsReady) return Promise.resolve();
+
+    const value = pendingValue as T;
+    pendingValue = undefined;
+    hasPendingValue = false;
+    pendingIsReady = false;
+    notify('saving');
+
+    const operation = (async () => {
+      let succeeded = false;
+
+      try {
+        succeeded = await save(value);
+      } catch {
+        succeeded = false;
+      }
+
+      notify(hasPendingValue ? 'pending' : succeeded ? 'saved' : 'error');
+    })();
+
+    inFlight = operation.finally(() => {
+      inFlight = undefined;
+      if (pendingIsReady) void startReadySave();
+    });
+
+    return inFlight;
+  }
+
+  async function flush() {
+    clearDelay();
+    if (hasPendingValue) pendingIsReady = true;
+
+    while (inFlight || (hasPendingValue && pendingIsReady)) {
+      if (inFlight) {
+        await inFlight;
+      } else {
+        await startReadySave();
+      }
+    }
+  }
+
+  async function dispose() {
+    await flush();
+  }
+
+  return { schedule, cancelPending, flush, dispose };
+}
