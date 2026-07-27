@@ -11,7 +11,7 @@ describe('createDebouncedSaver', () => {
   });
 
   it('saves only the latest value after the editing delay', async () => {
-    const save = vi.fn().mockResolvedValue(true);
+    const save = vi.fn().mockResolvedValue({ ok: true });
     const saver = createDebouncedSaver({ delayMs: 450, save });
 
     saver.schedule('first');
@@ -29,7 +29,7 @@ describe('createDebouncedSaver', () => {
   });
 
   it('reports pending, saving, and saved as persistence progresses', async () => {
-    const release = deferred<boolean>();
+    const release = deferred<{ ok: boolean }>();
     const onStatus = vi.fn();
     const saver = createDebouncedSaver({
       delayMs: 450,
@@ -38,23 +38,23 @@ describe('createDebouncedSaver', () => {
     });
 
     saver.schedule('draft');
-    expect(onStatus).toHaveBeenLastCalledWith('pending');
+    expect(onStatus).toHaveBeenLastCalledWith('pending', undefined);
 
     await vi.advanceTimersByTimeAsync(450);
-    expect(onStatus).toHaveBeenLastCalledWith('saving');
+    expect(onStatus).toHaveBeenLastCalledWith('saving', undefined);
 
-    release.resolve(true);
+    release.resolve({ ok: true });
     await saver.flush();
 
     expect(onStatus.mock.calls.map(([status]) => status)).toEqual(['pending', 'saving', 'saved']);
   });
 
   it('serializes an edit that becomes ready while an earlier save is in flight', async () => {
-    const releaseFirst = deferred<boolean>();
+    const releaseFirst = deferred<{ ok: boolean }>();
     const save = vi
-      .fn<(value: string) => Promise<boolean>>()
+      .fn<(value: string) => Promise<{ ok: boolean }>>()
       .mockReturnValueOnce(releaseFirst.promise)
-      .mockResolvedValueOnce(true);
+      .mockResolvedValueOnce({ ok: true });
     const saver = createDebouncedSaver({ delayMs: 450, save });
 
     saver.schedule('first');
@@ -64,14 +64,14 @@ describe('createDebouncedSaver', () => {
 
     expect(save).toHaveBeenCalledTimes(1);
 
-    releaseFirst.resolve(true);
+    releaseFirst.resolve({ ok: true });
     await saver.flush();
 
     expect(save.mock.calls.map(([value]) => value)).toEqual(['first', 'latest']);
   });
 
   it('flushes a pending edit immediately when the page is leaving', async () => {
-    const save = vi.fn().mockResolvedValue(true);
+    const save = vi.fn().mockResolvedValue({ ok: true });
     const saver = createDebouncedSaver({ delayMs: 450, save });
 
     saver.schedule('last edit');
@@ -82,7 +82,7 @@ describe('createDebouncedSaver', () => {
   });
 
   it('cancels a pending local edit when a newer external state arrives', async () => {
-    const save = vi.fn().mockResolvedValue(true);
+    const save = vi.fn().mockResolvedValue({ ok: true });
     const saver = createDebouncedSaver({ delayMs: 450, save });
 
     saver.schedule('stale local edit');
@@ -94,7 +94,7 @@ describe('createDebouncedSaver', () => {
   });
 
   it('remains reusable after a StrictMode-style lifecycle cleanup', async () => {
-    const save = vi.fn().mockResolvedValue(true);
+    const save = vi.fn().mockResolvedValue({ ok: true });
     const saver = createDebouncedSaver({ delayMs: 450, save });
 
     await saver.dispose();
@@ -106,18 +106,38 @@ describe('createDebouncedSaver', () => {
 
   it('recovers after a failed save and persists the next edit', async () => {
     const onStatus = vi.fn();
-    const save = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(true);
+    const save = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('Extension context invalidated'))
+      .mockResolvedValueOnce({ ok: true });
     const saver = createDebouncedSaver({ delayMs: 450, save, onStatus });
 
     saver.schedule('failed');
     await saver.flush();
-    expect(onStatus).toHaveBeenLastCalledWith('error');
+    expect(onStatus).toHaveBeenLastCalledWith('error', 'Extension context invalidated');
 
     saver.schedule('recovered');
     await saver.flush();
 
     expect(save.mock.calls.map(([value]) => value)).toEqual(['failed', 'recovered']);
-    expect(onStatus).toHaveBeenLastCalledWith('saved');
+    expect(onStatus).toHaveBeenLastCalledWith('saved', undefined);
+  });
+
+  it('reports the reason returned by a failed save', async () => {
+    const onStatus = vi.fn();
+    const saver = createDebouncedSaver({
+      delayMs: 450,
+      save: vi.fn().mockResolvedValue({
+        ok: false,
+        error: 'Rule 1 has an invalid URL filter',
+      }),
+      onStatus,
+    });
+
+    saver.schedule('invalid rule');
+    await saver.flush();
+
+    expect(onStatus).toHaveBeenLastCalledWith('error', 'Rule 1 has an invalid URL filter');
   });
 });
 

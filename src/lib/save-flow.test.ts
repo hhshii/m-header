@@ -23,7 +23,7 @@ describe('header edit save flow', () => {
     });
     const saver = createDebouncedSaver<HeaderState>({
       delayMs: 450,
-      save: async (state) => (await saveHeaderState(state, { sourceId: 'editor-test' })).ok,
+      save: async (state) => saveHeaderState(state, { sourceId: 'editor-test' }),
     });
 
     saver.schedule(createState('draft'));
@@ -51,7 +51,7 @@ describe('header edit save flow', () => {
     });
     const saver = createDebouncedSaver<HeaderState>({
       delayMs: 450,
-      save: async (state) => (await saveHeaderState(state, { sourceId: 'editor-test' })).ok,
+      save: async (state) => saveHeaderState(state, { sourceId: 'editor-test' }),
     });
 
     saver.schedule(createState('stale local draft'));
@@ -60,6 +60,30 @@ describe('header edit save flow', () => {
     await saver.flush();
 
     expect(set).not.toHaveBeenCalled();
+  });
+
+  it('surfaces the DNR refresh failure reason after persisting the draft', async () => {
+    const onStatus = vi.fn();
+    vi.stubGlobal('chrome', {
+      storage: { local: { set: vi.fn().mockResolvedValue(undefined) } },
+      runtime: {
+        sendMessage: vi.fn().mockResolvedValue({
+          ok: false,
+          ruleCount: 0,
+          error: 'Rule 1 has an invalid URL filter',
+        }),
+      },
+    });
+    const saver = createDebouncedSaver<HeaderState>({
+      delayMs: 450,
+      save: async (state) => saveHeaderState(state, { sourceId: 'editor-test' }),
+      onStatus,
+    });
+
+    saver.schedule(createState('invalid'));
+    await saver.flush();
+
+    expect(onStatus).toHaveBeenLastCalledWith('error', 'Rule 1 has an invalid URL filter');
   });
 });
 

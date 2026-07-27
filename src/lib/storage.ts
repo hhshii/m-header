@@ -171,9 +171,16 @@ function normalizeHeaders(value: unknown, groupIndex: number, scope: 'request' |
 
 function normalizeSaveResult(value: unknown): SaveResult {
   const result = value as SaveResult | undefined;
+  const error =
+    typeof result?.error === 'string' && result.error.trim()
+      ? result.error
+      : result
+        ? 'The extension background worker could not apply the saved rules.'
+        : 'The extension background worker did not return a save result.';
+
   return {
     ok: Boolean(result?.ok),
     ruleCount: Number(result?.ruleCount || 0),
-    error: result?.error,
+    error: result?.ok ? undefined : error,
   };
 }

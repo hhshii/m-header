@@ -1,9 +1,14 @@
 export type DebouncedSaveStatus = 'idle' | 'pending' | 'saving' | 'saved' | 'error';
 
+export type DebouncedSaveResult = {
+  ok: boolean;
+  error?: string;
+};
+
 type DebouncedSaverOptions<T> = {
   delayMs: number;
-  save: (value: T) => Promise<boolean>;
-  onStatus?: (status: DebouncedSaveStatus) => void;
+  save: (value: T) => Promise<DebouncedSaveResult>;
+  onStatus?: (status: DebouncedSaveStatus, error?: string) => void;
 };
 
 export type DebouncedSaver<T> = {
@@ -24,8 +29,8 @@ export function createDebouncedSaver<T>({
   let pendingIsReady = false;
   let inFlight: Promise<void> | undefined;
 
-  function notify(status: DebouncedSaveStatus) {
-    onStatus?.(status);
+  function notify(status: DebouncedSaveStatus, error?: string) {
+    onStatus?.(status, error);
   }
 
   function clearDelay() {
@@ -66,15 +71,24 @@ export function createDebouncedSaver<T>({
     notify('saving');
 
     const operation = (async () => {
-      let succeeded = false;
+      let result: DebouncedSaveResult;
 
       try {
-        succeeded = await save(value);
-      } catch {
-        succeeded = false;
+        result = await save(value);
+      } catch (error) {
+        result = {
+          ok: false,
+          error: toErrorMessage(error),
+        };
       }
 
-      notify(hasPendingValue ? 'pending' : succeeded ? 'saved' : 'error');
+      if (hasPendingValue) {
+        notify('pending');
+      } else if (result.ok) {
+        notify('saved');
+      } else {
+        notify('error', result.error || 'Save failed without an error message.');
+      }
     })();
 
     inFlight = operation.finally(() => {
@@ -103,4 +117,10 @@ export function createDebouncedSaver<T>({
   }
 
   return { schedule, cancelPending, flush, dispose };
+}
+
+function toErrorMessage(error: unknown): string {
+  if (error instanceof Error && error.message.trim()) return error.message;
+  if (typeof error === 'string' && error.trim()) return error;
+  return String(error || 'Unknown save error');
 }

@@ -215,6 +215,34 @@ describe('saveHeaderState', () => {
     expect(sendMessage).toHaveBeenCalledWith({ type: 'M_HEADER_REFRESH_RULES' });
     expect(result).toEqual({ ok: true, ruleCount: 2, error: undefined });
   });
+
+  it('returns a useful reason when the background worker sends no save result', async () => {
+    vi.stubGlobal('chrome', {
+      storage: { local: { set: vi.fn().mockResolvedValue(undefined) } },
+      runtime: { sendMessage: vi.fn().mockResolvedValue(undefined) },
+    });
+    const state = normalizeHeaderState({
+      activeGroupId: 'g1',
+      groups: [
+        {
+          id: 'g1',
+          name: 'Saved',
+          enabled: true,
+          requestHeaders: [],
+          responseHeaders: [],
+          filters: [],
+          redirects: [],
+          resourceTypes: ['xmlhttprequest'],
+        },
+      ],
+    });
+
+    await expect(saveHeaderState(state)).resolves.toEqual({
+      ok: false,
+      ruleCount: 0,
+      error: 'The extension background worker did not return a save result.',
+    });
+  });
 });
 
 function stubChromeStorageChanges() {

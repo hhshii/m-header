@@ -1,4 +1,5 @@
 import {
+  CircleAlert,
   ArrowDownAZ,
   Check,
   Cookie,
@@ -76,6 +77,7 @@ export function ModHeaderApp({ surface }: Props) {
   const [history, setHistory] = useState<HistoryState>({ past: [], future: [] });
   const [loaded, setLoaded] = useState(false);
   const [saveState, setSaveState] = useState<DebouncedSaveStatus>('idle');
+  const [saveError, setSaveError] = useState('');
   const [transferMode, setTransferMode] = useState<'idle' | 'export' | 'import'>('idle');
   const [transferText, setTransferText] = useState('');
   const [transferMessage, setTransferMessage] = useState('');
@@ -88,8 +90,11 @@ export function ModHeaderApp({ surface }: Props) {
     saverRef.current = createDebouncedSaver({
       delayMs: 450,
       save: async (nextState) =>
-        (await saveHeaderState(nextState, { sourceId: sourceIdRef.current || undefined })).ok,
-      onStatus: setSaveState,
+        saveHeaderState(nextState, { sourceId: sourceIdRef.current || undefined }),
+      onStatus: (status, error) => {
+        setSaveState(status);
+        setSaveError(error || '');
+      },
     });
   }
 
@@ -118,6 +123,7 @@ export function ModHeaderApp({ surface }: Props) {
       setHistory({ past: [], future: [] });
       setState(nextState);
       setSaveState('saved');
+      setSaveError('');
     });
   }, [loaded]);
 
@@ -396,6 +402,23 @@ export function ModHeaderApp({ surface }: Props) {
             undoDisabled={history.past.length === 0}
             removeDisabled={state.groups.length === 1}
           />
+          <AnimatePresence initial={false}>
+            {saveState === 'error' && saveError ? (
+              <motion.div
+                role="alert"
+                initial={{ opacity: 0, height: 0 }}
+                animate={{ opacity: 1, height: 'auto' }}
+                exit={{ opacity: 0, height: 0 }}
+                transition={{ duration: 0.16, ease: [0.16, 1, 0.3, 1] }}
+                className="flex shrink-0 items-start gap-2 overflow-hidden border-b border-destructive/35 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+              >
+                <CircleAlert aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
+                <span className="min-w-0 break-words">
+                  <strong className="font-semibold">Save failed:</strong> {saveError}
+                </span>
+              </motion.div>
+            ) : null}
+          </AnimatePresence>
 
           <div
             key={groupViewKey(activeGroup.id)}
@@ -1397,7 +1420,10 @@ function FilterTable({ filters, onChange }: FilterTableProps) {
           />
           <Input
             aria-label="URL filter"
-            placeholder="^https?://([^/]+\\.)?example\\.com(:[0-9]+)?(/|$)"
+            autoCapitalize="none"
+            placeholder="Contains URL, e.g. example.com/api"
+            spellCheck={false}
+            title="Plain text matches any part of the URL. Start with ^ to use a regular expression."
             value={filter.pattern}
             onChange={(event) =>
               patchFilter(filters, filter.id, { pattern: event.target.value }, onChange)

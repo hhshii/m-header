@@ -185,6 +185,31 @@ describe('compileDynamicRules', () => {
     expect(rule.condition.urlFilter).toBeUndefined();
   });
 
+  it('compiles plain URL fragments as fuzzy urlFilter conditions', () => {
+    const state: HeaderState = {
+      activeGroupId: 'g1',
+      groups: [
+        createGroup({
+          requestHeaders: [
+            {
+              id: 'h1',
+              enabled: true,
+              name: 'X-Test',
+              value: 'yes',
+              operation: 'set',
+            },
+          ],
+          filters: [{ id: 'f1', enabled: true, pattern: 'example.com/api?debug=true' }],
+        }),
+      ],
+    };
+
+    const [rule] = compileDynamicRules(state);
+
+    expect(rule.condition.urlFilter).toBe('example.com/api?debug=true');
+    expect(rule.condition.regexFilter).toBeUndefined();
+  });
+
   it('skips disabled groups and incomplete headers', () => {
     const state: HeaderState = {
       activeGroupId: 'g1',

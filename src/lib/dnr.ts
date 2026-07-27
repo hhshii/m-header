@@ -9,6 +9,11 @@ import type {
 
 type HeaderTarget = 'request' | 'response';
 
+type CompiledFilterTarget = {
+  kind: 'url' | 'regex';
+  pattern: string;
+};
+
 const REQUEST_APPEND_HEADERS = new Set([
   'accept',
   'accept-encoding',
@@ -82,7 +87,7 @@ export function compileDynamicRules(state: HeaderState): chrome.declarativeNetRe
 
 type AppendRedirectRulesOptions = {
   rules: chrome.declarativeNetRequest.Rule[];
-  targets: UrlFilter[];
+  targets: CompiledFilterTarget[];
   ruleId: number;
   groupIndex: number;
   redirects: UrlRedirect[];
@@ -147,7 +152,7 @@ export function countEnabledRedirectEntries(redirects: UrlRedirect[]): number {
 
 type AppendHeaderRulesOptions = {
   rules: chrome.declarativeNetRequest.Rule[];
-  targets: Array<UrlFilter | undefined>;
+  targets: Array<CompiledFilterTarget | undefined>;
   ruleId: number;
   groupIndex: number;
   headers: RequestHeaderEntry[];
@@ -206,13 +211,14 @@ function isUsableFilter(filter: UrlFilter): boolean {
   return filter.enabled && filter.pattern.trim().length > 0;
 }
 
-function buildFilterTargets(filters: UrlFilter[]): UrlFilter[] {
-  const usableFilters = filters.filter(isUsableFilter);
+function buildFilterTargets(filters: UrlFilter[]): CompiledFilterTarget[] {
+  const usableFilters = filters.filter(isUsableFilter).map((filter) => ({
+    kind: isRegexPattern(filter.pattern.trim()) ? ('regex' as const) : ('url' as const),
+    pattern: filter.pattern.trim(),
+  }));
   const regexPatterns = [
     ...new Set(
-      usableFilters
-        .map((filter) => filter.pattern.trim())
-        .filter((pattern) => isRegexPattern(pattern)),
+      usableFilters.filter((filter) => filter.kind === 'regex').map((filter) => filter.pattern),
     ),
   ];
   const combinedRegex =
@@ -223,16 +229,15 @@ function buildFilterTargets(filters: UrlFilter[]): UrlFilter[] {
   let addedRegex = false;
 
   return usableFilters.flatMap((filter) => {
-    const pattern = filter.pattern.trim();
-    if (isRegexPattern(pattern)) {
+    if (filter.kind === 'regex') {
       if (addedRegex) return [];
       addedRegex = true;
-      return [{ ...filter, pattern: combinedRegex }];
+      return [{ kind: 'regex', pattern: combinedRegex }];
     }
 
-    if (seenUrlFilters.has(pattern)) return [];
-    seenUrlFilters.add(pattern);
-    return [{ ...filter, pattern }];
+    if (seenUrlFilters.has(filter.pattern)) return [];
+    seenUrlFilters.add(filter.pattern);
+    return [filter];
   });
 }
 
@@ -273,7 +278,7 @@ function toHeaderModification(
 }
 
 function toRuleCondition(
-  filter: UrlFilter | undefined,
+  filter: CompiledFilterTarget | undefined,
   resourceTypes: ResourceType[],
 ): chrome.declarativeNetRequest.RuleCondition {
   const condition: chrome.declarativeNetRequest.RuleCondition = {
@@ -281,7 +286,7 @@ function toRuleCondition(
   };
 
   if (filter) {
-    applyFilterCondition(condition, filter.pattern.trim());
+    applyFilterCondition(condition, filter);
   }
 
   return condition;
@@ -289,16 +294,16 @@ function toRuleCondition(
 
 function applyFilterCondition(
   condition: chrome.declarativeNetRequest.RuleCondition,
-  pattern: string,
+  filter: CompiledFilterTarget,
 ) {
-  if (isRegexPattern(pattern)) {
-    condition.regexFilter = pattern;
+  if (filter.kind === 'regex') {
+    condition.regexFilter = filter.pattern;
     return;
   }
 
-  condition.urlFilter = pattern;
+  condition.urlFilter = filter.pattern;
 }
 
 function isRegexPattern(pattern: string): boolean {
-  return !pattern.startsWith('|');
+  return pattern.startsWith('^');
 }
