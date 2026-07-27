@@ -135,10 +135,94 @@ describe('normalizeHeaderState', () => {
     ]);
     expect(state.groups[0].resourceTypes).toEqual([]);
   });
+
+  it('normalizes the complete v2 profile schema while preserving legacy filters', () => {
+    const state = normalizeHeaderState({
+      version: 2,
+      state: {
+        activeGroupId: 'g1',
+        syncEnabled: true,
+        groups: [
+          {
+            id: 'g1',
+            name: 'Advanced',
+            enabled: true,
+            requestHeaders: [
+              {
+                id: 'h1',
+                enabled: true,
+                name: 'X-Empty',
+                value: '',
+                operation: 'set',
+                allowEmptyValue: true,
+              },
+            ],
+            responseHeaders: [],
+            filters: [
+              { id: 'f1', enabled: true, pattern: '^https://example', matchType: 'regex' },
+              { id: 'f2', enabled: true, pattern: 'api.example.com' },
+            ],
+            domainFilters: [
+              {
+                id: 'd1',
+                enabled: true,
+                domain: 'api.example.com',
+                excluded: false,
+                target: 'request',
+              },
+            ],
+            browserFilters: [
+              { id: 'b1', enabled: true, type: 'tab', scopeId: 42, label: 'Current tab' },
+            ],
+            requestMethods: ['get', 'post', 'invalid'],
+            requestCookies: [
+              {
+                id: 'c1',
+                enabled: true,
+                name: 'session',
+                value: 'local',
+                attributes: '',
+                operation: 'append',
+              },
+            ],
+            responseCookies: [],
+            cspDirectives: [{ id: 'csp1', enabled: true, name: 'default-src', value: "'self'" }],
+            redirects: [
+              {
+                id: 'r1',
+                enabled: true,
+                sourcePattern: '^https://old/(.*)$',
+                sourceType: 'regex',
+                targetUrl: 'https://new/\\1',
+              },
+            ],
+            resourceTypes: ['xmlhttprequest'],
+            autoOffAt: 123456,
+          },
+        ],
+      },
+    });
+
+    expect(state.syncEnabled).toBe(true);
+    expect(state.groups[0]).toMatchObject({
+      requestHeaders: [{ allowEmptyValue: true }],
+      filters: [{ matchType: 'regex' }, { matchType: 'contains' }],
+      requestMethods: ['get', 'post'],
+      autoOffAt: 123456,
+    });
+    expect(state.groups[0].domainFilters).toHaveLength(1);
+    expect(state.groups[0].browserFilters).toHaveLength(1);
+    expect(state.groups[0].requestCookies).toHaveLength(1);
+    expect(state.groups[0].cspDirectives).toHaveLength(1);
+    expect(state.groups[0].redirects[0]).toMatchObject({
+      sourceType: 'regex',
+      sourcePattern: '^https://old/(.*)$',
+    });
+  });
 });
 
 describe('subscribeHeaderState', () => {
-  it('emits normalized state and source only for local changes to the extension storage key', () => {
+  it('emits normalized state and source for local and sync changes to the extension storage key', () => {
     const { emit } = stubChromeStorageChanges();
     const listener = vi.fn();
     subscribeHeaderState(listener);
@@ -169,8 +253,10 @@ describe('subscribeHeaderState', () => {
       'local',
     );
 
-    expect(listener).toHaveBeenCalledOnce();
-    expect(listener).toHaveBeenCalledWith(storedState, { sourceId: 'editor-2' });
+    expect(listener).toHaveBeenCalledTimes(2);
+    expect(listener).toHaveBeenLastCalledWith(normalizeHeaderState(storedState), {
+      sourceId: 'editor-2',
+    });
   });
 
   it('removes its Chrome storage listener during cleanup', () => {
@@ -184,7 +270,7 @@ describe('subscribeHeaderState', () => {
 });
 
 describe('saveHeaderState', () => {
-  it('writes a source-aware envelope before asking the background worker to refresh rules', async () => {
+  it('applies rules before writing a source-aware envelope', async () => {
     const set = vi.fn().mockResolvedValue(undefined);
     const sendMessage = vi.fn().mockResolvedValue({ ok: true, ruleCount: 2 });
     vi.stubGlobal('chrome', {
@@ -210,9 +296,9 @@ describe('saveHeaderState', () => {
     const result = await saveHeaderState(state, { sourceId: 'editor-1' });
 
     expect(set).toHaveBeenCalledWith({
-      mHeaderState: { version: 1, sourceId: 'editor-1', state },
+      mHeaderState: { version: 2, sourceId: 'editor-1', state },
     });
-    expect(sendMessage).toHaveBeenCalledWith({ type: 'M_HEADER_REFRESH_RULES' });
+    expect(sendMessage).toHaveBeenCalledWith({ type: 'M_HEADER_APPLY_STATE', state });
     expect(result).toEqual({ ok: true, ruleCount: 2, error: undefined });
   });
 

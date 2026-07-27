@@ -139,6 +139,22 @@ describe('createDebouncedSaver', () => {
 
     expect(onStatus).toHaveBeenLastCalledWith('error', 'Rule 1 has an invalid URL filter');
   });
+
+  it('retries the last failed value without requiring another edit', async () => {
+    const save = vi
+      .fn()
+      .mockResolvedValueOnce({ ok: false, error: 'Service worker unavailable' })
+      .mockResolvedValueOnce({ ok: true });
+    const onStatus = vi.fn();
+    const saver = createDebouncedSaver({ delayMs: 450, save, onStatus });
+
+    saver.schedule('important draft');
+    await saver.flush();
+    await saver.retry();
+
+    expect(save.mock.calls.map(([value]) => value)).toEqual(['important draft', 'important draft']);
+    expect(onStatus).toHaveBeenLastCalledWith('saved', undefined);
+  });
 });
 
 function deferred<T>() {

@@ -1,12 +1,23 @@
 import { DEFAULT_STATE } from './sample-state';
+import { REQUEST_METHODS } from './request-methods';
 import { normalizeResourceTypes } from './resource-types';
-import type { HeaderOperation, HeaderState, SaveResult } from './types';
+import type {
+  BrowserScopeFilter,
+  CookieEntry,
+  CspDirective,
+  DomainFilter,
+  HeaderOperation,
+  HeaderState,
+  RequestMethod,
+  SaveResult,
+  UrlRedirect,
+} from './types';
 
 const STORAGE_KEY = 'mHeaderState';
-const STORAGE_VERSION = 1;
+const STORAGE_VERSION = 2;
 
 type StoredHeaderState = {
-  version: typeof STORAGE_VERSION;
+  version: 1 | typeof STORAGE_VERSION;
   sourceId?: string;
   state: HeaderState;
 };
@@ -24,8 +35,18 @@ export async function loadHeaderState(): Promise<HeaderState> {
     return loadFromLocalStorage();
   }
 
-  const result = await chrome.storage.local.get(STORAGE_KEY);
-  return normalizeHeaderState(result[STORAGE_KEY]);
+  const [local, synced] = await Promise.all([
+    chrome.storage.local.get(STORAGE_KEY),
+    chrome.storage.sync?.get
+      ? chrome.storage.sync.get(STORAGE_KEY)
+      : Promise.resolve({} as Record<string, unknown>),
+  ]);
+  if (synced[STORAGE_KEY]) {
+    const syncState = normalizeHeaderState(synced[STORAGE_KEY]);
+    if (syncState.syncEnabled) return syncState;
+  }
+  if (local[STORAGE_KEY]) return normalizeHeaderState(local[STORAGE_KEY]);
+  return DEFAULT_STATE;
 }
 
 export async function saveHeaderState(
@@ -40,9 +61,47 @@ export async function saveHeaderState(
     return { ok: true, ruleCount: 0 };
   }
 
-  await chrome.storage.local.set({ [STORAGE_KEY]: stored });
-  const response = await chrome.runtime.sendMessage({ type: 'M_HEADER_REFRESH_RULES' });
-  return normalizeSaveResult(response);
+  const [previousStored, previousSynced] = await Promise.all([
+    chrome.storage.local.get
+      ? chrome.storage.local.get(STORAGE_KEY).then((value) => value[STORAGE_KEY])
+      : Promise.resolve(undefined),
+    chrome.storage.sync?.get
+      ? chrome.storage.sync.get(STORAGE_KEY).then((value) => value[STORAGE_KEY])
+      : Promise.resolve(undefined),
+  ]);
+  const response = normalizeSaveResult(
+    await chrome.runtime.sendMessage({ type: 'M_HEADER_APPLY_STATE', state: normalized }),
+  );
+  if (!response.ok) return response;
+
+  try {
+    if (normalized.syncEnabled && chrome.storage.sync) {
+      await chrome.storage.sync.set({ [STORAGE_KEY]: stored });
+    } else if (chrome.storage.sync?.remove) {
+      await chrome.storage.sync.remove(STORAGE_KEY);
+    }
+    await chrome.storage.local.set({ [STORAGE_KEY]: stored });
+  } catch (error) {
+    await chrome.runtime
+      .sendMessage({
+        type: 'M_HEADER_APPLY_STATE',
+        state: previousStored ? normalizeHeaderState(previousStored) : DEFAULT_STATE,
+      })
+      .catch(() => undefined);
+    if (chrome.storage.sync) {
+      if (previousSynced) {
+        await chrome.storage.sync.set({ [STORAGE_KEY]: previousSynced }).catch(() => undefined);
+      } else if (chrome.storage.sync.remove) {
+        await chrome.storage.sync.remove(STORAGE_KEY).catch(() => undefined);
+      }
+    }
+    return {
+      ok: false,
+      ruleCount: 0,
+      error: `Rules were rolled back because storage failed: ${toErrorMessage(error)}`,
+    };
+  }
+  return response;
 }
 
 export function subscribeHeaderState(
@@ -54,7 +113,8 @@ export function subscribeHeaderState(
     changes: Record<string, chrome.storage.StorageChange>,
     areaName: string,
   ) {
-    if (areaName !== 'local' || !(STORAGE_KEY in changes)) return;
+    if ((areaName !== 'local' && areaName !== 'sync') || !(STORAGE_KEY in changes)) return;
+    if (areaName === 'sync' && changes[STORAGE_KEY].newValue === undefined) return;
     const stored = unwrapStoredHeaderState(changes[STORAGE_KEY].newValue);
     listener(normalizeHeaderState(stored.state), { sourceId: stored.sourceId });
   }
@@ -107,22 +167,32 @@ export function normalizeHeaderState(value: unknown): HeaderState {
             id: String(filter.id || `filter-${index + 1}-${filterIndex + 1}`),
             enabled: filter.enabled !== false,
             pattern: String(filter.pattern || ''),
+            matchType:
+              filter.matchType === 'regex' ||
+              (!filter.matchType &&
+                String(filter.pattern || '')
+                  .trim()
+                  .startsWith('^'))
+                ? ('regex' as const)
+                : ('contains' as const),
           }))
         : [],
-      redirects: Array.isArray(group.redirects)
-        ? group.redirects.map((redirect, redirectIndex) => ({
-            id: String(redirect.id || `redirect-${index + 1}-${redirectIndex + 1}`),
-            enabled: redirect.enabled !== false,
-            targetUrl: String(redirect.targetUrl || ''),
-          }))
-        : [],
+      domainFilters: normalizeDomainFilters(group.domainFilters, index),
+      browserFilters: normalizeBrowserFilters(group.browserFilters, index),
+      requestMethods: normalizeRequestMethods(group.requestMethods),
+      requestCookies: normalizeCookies(group.requestCookies, index, 'request'),
+      responseCookies: normalizeCookies(group.responseCookies, index, 'response'),
+      cspDirectives: normalizeCspDirectives(group.cspDirectives, index),
+      redirects: normalizeRedirects(group.redirects, index),
       resourceTypes: normalizeResourceTypes(group.resourceTypes),
+      ...(isPositiveNumber(group.autoOffAt) ? { autoOffAt: Number(group.autoOffAt) } : {}),
     };
   });
 
   return {
     activeGroupId: groups.find((group) => group.id === candidate.activeGroupId)?.id || groups[0].id,
     groups,
+    syncEnabled: candidate.syncEnabled === true,
   };
 }
 
@@ -136,7 +206,10 @@ function createStoredHeaderState(state: HeaderState, sourceId?: string): StoredH
 
 function unwrapStoredHeaderState(value: unknown): { state: unknown; sourceId?: string } {
   const candidate = value as Partial<StoredHeaderState> | undefined;
-  if (candidate?.version === STORAGE_VERSION && 'state' in candidate) {
+  if (
+    (candidate?.version === 1 || candidate?.version === STORAGE_VERSION) &&
+    'state' in candidate
+  ) {
     return { state: candidate.state, sourceId: candidate.sourceId };
   }
 
@@ -153,6 +226,7 @@ function normalizeHeaders(value: unknown, groupIndex: number, scope: 'request' |
       name?: unknown;
       value?: unknown;
       operation?: unknown;
+      allowEmptyValue?: unknown;
     };
     const operation: HeaderOperation =
       candidate.operation === 'append' || candidate.operation === 'remove'
@@ -165,8 +239,112 @@ function normalizeHeaders(value: unknown, groupIndex: number, scope: 'request' |
       name: String(candidate.name || ''),
       value: String(candidate.value || ''),
       operation,
+      ...(candidate.allowEmptyValue === true ? { allowEmptyValue: true } : {}),
     };
   });
+}
+
+function normalizeDomainFilters(value: unknown, groupIndex: number): DomainFilter[] {
+  if (!Array.isArray(value)) return [];
+
+  return value
+    .map((filter, filterIndex) => {
+      const candidate = filter as Partial<DomainFilter>;
+      const target = candidate.target === 'tab' ? 'tab' : 'request';
+      return {
+        id: String(candidate.id || `domain-${groupIndex + 1}-${filterIndex + 1}`),
+        enabled: candidate.enabled !== false,
+        domain: String(candidate.domain || ''),
+        excluded: candidate.excluded === true,
+        target,
+      } satisfies DomainFilter;
+    })
+    .filter((filter) => filter.domain.trim());
+}
+
+function normalizeBrowserFilters(value: unknown, groupIndex: number): BrowserScopeFilter[] {
+  if (!Array.isArray(value)) return [];
+
+  return value.flatMap((filter, filterIndex) => {
+    const candidate = filter as Partial<BrowserScopeFilter>;
+    if (candidate.type !== 'tab' && candidate.type !== 'tab-group' && candidate.type !== 'window') {
+      return [];
+    }
+    if (!isPositiveNumber(candidate.scopeId)) return [];
+
+    return [
+      {
+        id: String(candidate.id || `scope-${groupIndex + 1}-${filterIndex + 1}`),
+        enabled: candidate.enabled !== false,
+        type: candidate.type,
+        scopeId: Number(candidate.scopeId),
+        label: String(candidate.label || candidate.type),
+      },
+    ];
+  });
+}
+
+function normalizeRequestMethods(value: unknown): RequestMethod[] {
+  if (!Array.isArray(value)) return [];
+  const allowed = new Set<string>(REQUEST_METHODS);
+  return [...new Set(value.filter((method): method is RequestMethod => allowed.has(method)))];
+}
+
+function normalizeCookies(
+  value: unknown,
+  groupIndex: number,
+  target: 'request' | 'response',
+): CookieEntry[] {
+  if (!Array.isArray(value)) return [];
+
+  return value.map((cookie, cookieIndex) => {
+    const candidate = cookie as Partial<CookieEntry>;
+    return {
+      id: String(candidate.id || `${target}-cookie-${groupIndex + 1}-${cookieIndex + 1}`),
+      enabled: candidate.enabled !== false,
+      name: String(candidate.name || ''),
+      value: String(candidate.value || ''),
+      attributes: String(candidate.attributes || ''),
+      operation: candidate.operation === 'set' ? 'set' : 'append',
+    };
+  });
+}
+
+function normalizeCspDirectives(value: unknown, groupIndex: number): CspDirective[] {
+  if (!Array.isArray(value)) return [];
+
+  return value.map((directive, directiveIndex) => {
+    const candidate = directive as Partial<CspDirective>;
+    return {
+      id: String(candidate.id || `csp-${groupIndex + 1}-${directiveIndex + 1}`),
+      enabled: candidate.enabled !== false,
+      name: String(candidate.name || ''),
+      value: String(candidate.value || ''),
+    };
+  });
+}
+
+function normalizeRedirects(value: unknown, groupIndex: number): UrlRedirect[] {
+  if (!Array.isArray(value)) return [];
+
+  return value.map((redirect, redirectIndex) => {
+    const candidate = redirect as Partial<UrlRedirect>;
+    const sourcePattern =
+      typeof candidate.sourcePattern === 'string' ? candidate.sourcePattern : undefined;
+    return {
+      id: String(candidate.id || `redirect-${groupIndex + 1}-${redirectIndex + 1}`),
+      enabled: candidate.enabled !== false,
+      targetUrl: String(candidate.targetUrl || ''),
+      ...(sourcePattern !== undefined ? { sourcePattern } : {}),
+      ...(candidate.sourceType === 'regex' || candidate.sourceType === 'contains'
+        ? { sourceType: candidate.sourceType }
+        : {}),
+    };
+  });
+}
+
+function isPositiveNumber(value: unknown): boolean {
+  return Number.isFinite(Number(value)) && Number(value) > 0;
 }
 
 function normalizeSaveResult(value: unknown): SaveResult {
@@ -183,4 +361,9 @@ function normalizeSaveResult(value: unknown): SaveResult {
     ruleCount: Number(result?.ruleCount || 0),
     error: result?.ok ? undefined : error,
   };
+}
+
+function toErrorMessage(error: unknown): string {
+  if (error instanceof Error && error.message.trim()) return error.message;
+  return String(error || 'Unknown storage error');
 }

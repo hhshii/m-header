@@ -15,6 +15,7 @@ export type DebouncedSaver<T> = {
   schedule: (value: T) => void;
   cancelPending: () => void;
   flush: () => Promise<void>;
+  retry: () => Promise<void>;
   dispose: () => Promise<void>;
 };
 
@@ -28,6 +29,8 @@ export function createDebouncedSaver<T>({
   let hasPendingValue = false;
   let pendingIsReady = false;
   let inFlight: Promise<void> | undefined;
+  let failedValue: T | undefined;
+  let hasFailedValue = false;
 
   function notify(status: DebouncedSaveStatus, error?: string) {
     onStatus?.(status, error);
@@ -85,8 +88,12 @@ export function createDebouncedSaver<T>({
       if (hasPendingValue) {
         notify('pending');
       } else if (result.ok) {
+        failedValue = undefined;
+        hasFailedValue = false;
         notify('saved');
       } else {
+        failedValue = value;
+        hasFailedValue = true;
         notify('error', result.error || 'Save failed without an error message.');
       }
     })();
@@ -116,7 +123,15 @@ export function createDebouncedSaver<T>({
     await flush();
   }
 
-  return { schedule, cancelPending, flush, dispose };
+  async function retry() {
+    if (!hasFailedValue || inFlight) return;
+    pendingValue = failedValue;
+    hasPendingValue = true;
+    pendingIsReady = true;
+    await flush();
+  }
+
+  return { schedule, cancelPending, flush, retry, dispose };
 }
 
 function toErrorMessage(error: unknown): string {

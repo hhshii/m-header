@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDebouncedSaver } from './debounced-save';
 import { DEFAULT_RESOURCE_TYPES } from './resource-types';
-import { saveHeaderState } from './storage';
+import { normalizeHeaderState, saveHeaderState } from './storage';
 import type { HeaderState } from './types';
 
 describe('header edit save flow', () => {
@@ -14,7 +14,7 @@ describe('header edit save flow', () => {
     vi.unstubAllGlobals();
   });
 
-  it('coalesces rapid edits before storage and the DNR refresh message', async () => {
+  it('applies rules before persisting the final coalesced edit', async () => {
     const set = vi.fn().mockResolvedValue(undefined);
     const sendMessage = vi.fn().mockResolvedValue({ ok: true, ruleCount: 1 });
     vi.stubGlobal('chrome', {
@@ -25,22 +25,27 @@ describe('header edit save flow', () => {
       delayMs: 450,
       save: async (state) => saveHeaderState(state, { sourceId: 'editor-test' }),
     });
+    const finalState = normalizeHeaderState(createState('final'));
 
     saver.schedule(createState('draft'));
     saver.schedule(createState('final'));
     await vi.advanceTimersByTimeAsync(450);
     await saver.flush();
 
+    expect(sendMessage.mock.invocationCallOrder[0]).toBeLessThan(set.mock.invocationCallOrder[0]);
     expect(set).toHaveBeenCalledOnce();
     expect(set).toHaveBeenCalledWith({
       mHeaderState: {
-        version: 1,
+        version: 2,
         sourceId: 'editor-test',
-        state: createState('final'),
+        state: finalState,
       },
     });
     expect(sendMessage).toHaveBeenCalledOnce();
-    expect(sendMessage).toHaveBeenCalledWith({ type: 'M_HEADER_REFRESH_RULES' });
+    expect(sendMessage).toHaveBeenCalledWith({
+      type: 'M_HEADER_APPLY_STATE',
+      state: finalState,
+    });
   });
 
   it('does not persist a stale draft after an external editor wins', async () => {
@@ -62,10 +67,11 @@ describe('header edit save flow', () => {
     expect(set).not.toHaveBeenCalled();
   });
 
-  it('surfaces the DNR refresh failure reason after persisting the draft', async () => {
+  it('surfaces the DNR failure and does not persist an invalid draft', async () => {
     const onStatus = vi.fn();
+    const set = vi.fn().mockResolvedValue(undefined);
     vi.stubGlobal('chrome', {
-      storage: { local: { set: vi.fn().mockResolvedValue(undefined) } },
+      storage: { local: { set } },
       runtime: {
         sendMessage: vi.fn().mockResolvedValue({
           ok: false,
@@ -84,6 +90,53 @@ describe('header edit save flow', () => {
     await saver.flush();
 
     expect(onStatus).toHaveBeenLastCalledWith('error', 'Rule 1 has an invalid URL filter');
+    expect(set).not.toHaveBeenCalled();
+  });
+
+  it('rolls active rules back when persistence fails', async () => {
+    const previous = normalizeHeaderState(createState('previous'));
+    const sendMessage = vi.fn().mockResolvedValue({ ok: true, ruleCount: 1 });
+    vi.stubGlobal('chrome', {
+      storage: {
+        local: {
+          get: vi.fn().mockResolvedValue({
+            mHeaderState: { version: 2, state: previous },
+          }),
+          set: vi.fn().mockRejectedValue(new Error('QUOTA_BYTES exceeded')),
+        },
+      },
+      runtime: { sendMessage },
+    });
+
+    const result = await saveHeaderState(createState('next'));
+
+    expect(result).toMatchObject({
+      ok: false,
+      error: expect.stringContaining('rolled back'),
+    });
+    expect(sendMessage).toHaveBeenLastCalledWith({
+      type: 'M_HEADER_APPLY_STATE',
+      state: previous,
+    });
+  });
+
+  it('removes stale synced data when browser sync is disabled', async () => {
+    const remove = vi.fn().mockResolvedValue(undefined);
+    const set = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('chrome', {
+      storage: {
+        local: { set },
+        sync: { remove },
+      },
+      runtime: {
+        sendMessage: vi.fn().mockResolvedValue({ ok: true, ruleCount: 1 }),
+      },
+    });
+
+    await saveHeaderState({ ...createState('local only'), syncEnabled: false });
+
+    expect(remove).toHaveBeenCalledWith('mHeaderState');
+    expect(set).toHaveBeenCalledOnce();
   });
 });
 

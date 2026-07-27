@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { parsePortableState, stringifyPortableState } from './portable-state';
+import { mergePortableState } from './portable-state';
 import { DEFAULT_RESOURCE_TYPES } from './resource-types';
 import type { HeaderState } from './types';
 
@@ -38,7 +39,10 @@ describe('portable header state', () => {
 
     expect(result).toEqual({
       ok: true,
-      state,
+      state: expect.objectContaining({
+        activeGroupId: state.activeGroupId,
+        groups: expect.arrayContaining([expect.objectContaining({ name: 'Local Backup' })]),
+      }),
     });
   });
 
@@ -47,7 +51,10 @@ describe('portable header state', () => {
 
     expect(result).toEqual({
       ok: true,
-      state,
+      state: expect.objectContaining({
+        activeGroupId: state.activeGroupId,
+        groups: expect.arrayContaining([expect.objectContaining({ name: 'Local Backup' })]),
+      }),
     });
   });
 
@@ -79,3 +86,23 @@ describe('portable header state', () => {
     });
   });
 });
+
+describe('mergePortableState', () => {
+  it('keeps existing profiles and remaps imported colliding ids', () => {
+    const current = createState('current');
+    const incoming = createState('incoming');
+
+    const merged = mergePortableState(current, incoming);
+
+    expect(merged.groups.map((group) => group.name)).toEqual(['current', 'incoming']);
+    expect(new Set(merged.groups.map((group) => group.id)).size).toBe(2);
+    expect(merged.activeGroupId).toBe(merged.groups[1].id);
+  });
+});
+
+function createState(name: string): HeaderState {
+  return {
+    ...state,
+    groups: state.groups.map((group) => ({ ...group, name })),
+  };
+}

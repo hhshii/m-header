@@ -462,6 +462,160 @@ describe('compileDynamicRules', () => {
 
     expect(compileDynamicRules(state)).toEqual([]);
   });
+
+  it('sends an intentionally empty header value instead of dropping the rule', () => {
+    const group = createGroup({
+      requestHeaders: [
+        {
+          id: 'h1',
+          enabled: true,
+          name: 'X-Empty',
+          value: '',
+          operation: 'set',
+          allowEmptyValue: true,
+        },
+      ],
+    });
+
+    const [rule] = compileDynamicRules({ activeGroupId: group.id, groups: [group] });
+
+    expect(rule.action.requestHeaders).toEqual([
+      { header: 'X-Empty', operation: 'set', value: '' },
+    ]);
+  });
+
+  it('combines domain, tab-domain, browser-scope, and request-method filters', () => {
+    const group = createGroup({
+      requestHeaders: [
+        { id: 'h1', enabled: true, name: 'X-Scoped', value: 'yes', operation: 'set' },
+      ],
+      domainFilters: [
+        {
+          id: 'd1',
+          enabled: true,
+          domain: 'api.example.com',
+          excluded: false,
+          target: 'request',
+        },
+        {
+          id: 'd2',
+          enabled: true,
+          domain: 'ads.example.com',
+          excluded: true,
+          target: 'request',
+        },
+        {
+          id: 'd3',
+          enabled: true,
+          domain: 'app.example.com',
+          excluded: false,
+          target: 'tab',
+        },
+      ],
+      browserFilters: [{ id: 'b1', enabled: true, type: 'window', scopeId: 3, label: 'Window 3' }],
+      requestMethods: ['get', 'post'],
+    });
+
+    const [rule] = compileDynamicRules(
+      { activeGroupId: group.id, groups: [group] },
+      {
+        now: 1000,
+        tabIdsByGroup: { [group.id]: [12, 13] },
+      },
+    );
+
+    expect(rule.condition).toMatchObject({
+      requestDomains: ['api.example.com'],
+      excludedRequestDomains: ['ads.example.com'],
+      initiatorDomains: ['app.example.com'],
+      requestMethods: ['get', 'post'],
+      tabIds: [12, 13],
+    });
+  });
+
+  it('does not compile an expired auto-off profile', () => {
+    const group = createGroup({
+      autoOffAt: 999,
+      requestHeaders: [
+        { id: 'h1', enabled: true, name: 'X-Expired', value: 'yes', operation: 'set' },
+      ],
+    });
+
+    expect(
+      compileDynamicRules({ activeGroupId: group.id, groups: [group] }, { now: 1000 }),
+    ).toEqual([]);
+  });
+
+  it('compiles structured cookies and CSP directives into header modifications', () => {
+    const group = createGroup({
+      requestCookies: [
+        {
+          id: 'c1',
+          enabled: true,
+          name: 'session',
+          value: 'local',
+          attributes: '',
+          operation: 'append',
+        },
+      ],
+      responseCookies: [
+        {
+          id: 'c2',
+          enabled: true,
+          name: 'session',
+          value: 'local',
+          attributes: 'Path=/; HttpOnly',
+          operation: 'append',
+        },
+      ],
+      cspDirectives: [
+        { id: 'csp1', enabled: true, name: 'default-src', value: "'self'" },
+        { id: 'csp2', enabled: true, name: 'img-src', value: '*' },
+      ],
+    });
+
+    const rules = compileDynamicRules({ activeGroupId: group.id, groups: [group] });
+
+    expect(rules).toHaveLength(3);
+    expect(rules[0].action.requestHeaders).toEqual([
+      { header: 'cookie', operation: 'append', value: 'session=local' },
+    ]);
+    expect(rules[1].action.responseHeaders).toEqual([
+      {
+        header: 'Set-Cookie',
+        operation: 'append',
+        value: 'session=local; Path=/; HttpOnly',
+      },
+    ]);
+    expect(rules[2].action.responseHeaders).toEqual([
+      {
+        header: 'Content-Security-Policy',
+        operation: 'set',
+        value: "default-src 'self'; img-src *",
+      },
+    ]);
+  });
+
+  it('supports regex substitution redirects without a separate URL filter', () => {
+    const group = createGroup({
+      redirects: [
+        {
+          id: 'r1',
+          enabled: true,
+          sourcePattern: '^https://old\\.example/(.*)$',
+          sourceType: 'regex',
+          targetUrl: 'https://new.example/\\1',
+        },
+      ],
+    });
+
+    const [rule] = compileDynamicRules({ activeGroupId: group.id, groups: [group] });
+
+    expect(rule.condition.regexFilter).toBe('^https://old\\.example/(.*)$');
+    expect(rule.action.redirect).toEqual({
+      regexSubstitution: 'https://new.example/\\1',
+    });
+  });
 });
 
 describe('countEnabledGroupRules', () => {

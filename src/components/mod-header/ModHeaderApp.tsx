@@ -1,17 +1,22 @@
 import {
   CircleAlert,
   ArrowDownAZ,
+  Braces,
   Check,
+  Clipboard,
+  Clock3,
   Cookie,
+  Copy,
   Download,
   ExternalLink,
   Filter,
   Folder,
   Globe2,
-  GripVertical,
   ListPlus,
+  Monitor,
   Plus,
   Redo2,
+  RefreshCw,
   ScrollText,
   ShieldCheck,
   Trash2,
@@ -29,6 +34,7 @@ import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { getCurrentHostRegex } from '@/lib/current-host';
+import { captureCurrentBrowserScope, resolveTabIdsByGroup } from '@/lib/browser-scope';
 import {
   createDebouncedSaver,
   type DebouncedSaver,
@@ -36,21 +42,31 @@ import {
 } from '@/lib/debounced-save';
 import {
   compileDynamicRules,
-  countEnabledGroupRules,
   countEnabledHeaderEntries,
   countEnabledRedirectEntries,
   isRequestHeaderAppendSupported,
 } from '@/lib/dnr';
 import { createId } from '@/lib/ids';
-import { parsePortableState, stringifyPortableState } from '@/lib/portable-state';
+import {
+  mergePortableState,
+  parsePortableState,
+  stringifyPortableState,
+} from '@/lib/portable-state';
+import { REQUEST_METHODS, requestMethodLabel } from '@/lib/request-methods';
 import { DEFAULT_RESOURCE_TYPES, RESOURCE_TYPES, resourceTypeLabel } from '@/lib/resource-types';
 import { DEFAULT_STATE } from '@/lib/sample-state';
 import { loadHeaderState, saveHeaderState, subscribeHeaderState } from '@/lib/storage';
+import { validateHeaderState } from '@/lib/validation';
 import type {
+  BrowserScopeType,
+  CookieEntry,
+  CspDirective,
+  DomainFilter,
   HeaderGroup,
   HeaderOperation,
   HeaderState,
   RequestHeaderEntry,
+  RequestMethod,
   ResourceType,
   UrlFilter,
   UrlRedirect,
@@ -78,9 +94,15 @@ export function ModHeaderApp({ surface }: Props) {
   const [loaded, setLoaded] = useState(false);
   const [saveState, setSaveState] = useState<DebouncedSaveStatus>('idle');
   const [saveError, setSaveError] = useState('');
-  const [transferMode, setTransferMode] = useState<'idle' | 'export' | 'import'>('idle');
+  const [transferMode, setTransferMode] = useState<'idle' | 'export' | 'import' | 'rules'>('idle');
   const [transferText, setTransferText] = useState('');
   const [transferMessage, setTransferMessage] = useState('');
+  const [importMode, setImportMode] = useState<'replace' | 'merge'>('replace');
+  const [clockNow, setClockNow] = useState(Date.now());
+  const [compiledRules, setCompiledRules] = useState<{
+    all: chrome.declarativeNetRequest.Rule[];
+    active: chrome.declarativeNetRequest.Rule[];
+  }>({ all: [], active: [] });
   const [actionPickerMode, setActionPickerMode] = useState<'mods' | 'filters' | null>(null);
   const saverRef = useRef<DebouncedSaver<HeaderState> | null>(null);
 
@@ -156,8 +178,42 @@ export function ModHeaderApp({ surface }: Props) {
     state.groups.findIndex((group) => group.id === activeGroup?.id) + 1,
   );
 
-  const localRuleCount = useMemo(() => compileDynamicRules(state).length, [state]);
-  const activeRuleCount = useMemo(() => countEnabledGroupRules(activeGroup), [activeGroup]);
+  const localRuleCount = compiledRules.all.length;
+  const activeRuleCount = compiledRules.active.length;
+  const validationIssues = useMemo(() => validateHeaderState(state), [state]);
+  const issueById = useMemo(
+    () => new Map(validationIssues.map((issue) => [issue.itemId, issue.message])),
+    [validationIssues],
+  );
+
+  useEffect(() => {
+    let current = true;
+    const resolve = async () => {
+      const tabIdsByGroup =
+        typeof chrome !== 'undefined' && chrome.tabs?.query
+          ? await resolveTabIdsByGroup(state, (query) => chrome.tabs.query(query))
+          : undefined;
+      if (!current) return;
+      const context = { tabIdsByGroup, now: clockNow };
+      setCompiledRules({
+        all: compileDynamicRules(state, context),
+        active: compileDynamicRules(
+          { activeGroupId: activeGroup.id, groups: [activeGroup] },
+          context,
+        ),
+      });
+    };
+    void resolve();
+    return () => {
+      current = false;
+    };
+  }, [state, activeGroup, clockNow]);
+
+  useEffect(() => {
+    if (!state.groups.some((group) => group.autoOffAt)) return;
+    const timer = window.setInterval(() => setClockNow(Date.now()), 1_000);
+    return () => window.clearInterval(timer);
+  }, [state.groups]);
 
   function updateActiveGroup(updater: (group: HeaderGroup) => HeaderGroup) {
     updateGroup(activeGroup.id, updater);
@@ -203,6 +259,18 @@ export function ModHeaderApp({ surface }: Props) {
     scheduleSave(previous);
   }
 
+  function redoLastChange() {
+    const next = history.future[0];
+    if (!next) return;
+    setHistory({
+      past: [...history.past.slice(-49), stateRef.current],
+      future: history.future.slice(1),
+    });
+    stateRef.current = next;
+    setState(next);
+    scheduleSave(next);
+  }
+
   function scheduleSave(nextState: HeaderState) {
     if (!loaded) return;
     saverRef.current?.schedule(nextState);
@@ -216,6 +284,12 @@ export function ModHeaderApp({ surface }: Props) {
       requestHeaders: [],
       responseHeaders: [],
       filters: [],
+      domainFilters: [],
+      browserFilters: [],
+      requestMethods: [],
+      requestCookies: [],
+      responseCookies: [],
+      cspDirectives: [],
       redirects: [],
       resourceTypes: DEFAULT_RESOURCE_TYPES,
     };
@@ -223,6 +297,19 @@ export function ModHeaderApp({ surface }: Props) {
       activeGroupId: nextGroup.id,
       groups: [...current.groups, nextGroup],
     }));
+  }
+
+  function moveGroup(fromId: string, toId: string) {
+    if (fromId === toId) return;
+    commitState((current) => {
+      const groups = [...current.groups];
+      const from = groups.findIndex((group) => group.id === fromId);
+      const to = groups.findIndex((group) => group.id === toId);
+      if (from < 0 || to < 0) return current;
+      const [moved] = groups.splice(from, 1);
+      groups.splice(to, 0, moved);
+      return { ...current, groups };
+    });
   }
 
   function removeActiveGroup() {
@@ -250,6 +337,26 @@ export function ModHeaderApp({ surface }: Props) {
         id: createId('header'),
       })),
       filters: activeGroup.filters.map((filter) => ({ ...filter, id: createId('filter') })),
+      domainFilters: (activeGroup.domainFilters || []).map((filter) => ({
+        ...filter,
+        id: createId('domain'),
+      })),
+      browserFilters: (activeGroup.browserFilters || []).map((filter) => ({
+        ...filter,
+        id: createId('scope'),
+      })),
+      requestCookies: (activeGroup.requestCookies || []).map((cookie) => ({
+        ...cookie,
+        id: createId('cookie'),
+      })),
+      responseCookies: (activeGroup.responseCookies || []).map((cookie) => ({
+        ...cookie,
+        id: createId('cookie'),
+      })),
+      cspDirectives: (activeGroup.cspDirectives || []).map((directive) => ({
+        ...directive,
+        id: createId('csp'),
+      })),
       redirects: activeGroup.redirects.map((redirect) => ({
         ...redirect,
         id: createId('redirect'),
@@ -297,10 +404,7 @@ export function ModHeaderApp({ surface }: Props) {
   function addCookieHeader() {
     updateActiveGroup((group) => ({
       ...group,
-      requestHeaders: upsertNamedHeader(group.requestHeaders, 'Cookie', {
-        enabled: true,
-        operation: 'append',
-      }),
+      requestCookies: [...(group.requestCookies || []), createCookie('append')],
     }));
     closeActionPicker();
   }
@@ -308,9 +412,7 @@ export function ModHeaderApp({ surface }: Props) {
   function addSetCookieHeader() {
     updateActiveGroup((group) => ({
       ...group,
-      responseHeaders: upsertNamedHeader(group.responseHeaders, 'Set-Cookie', {
-        enabled: true,
-      }),
+      responseCookies: [...(group.responseCookies || []), createCookie('set')],
     }));
     closeActionPicker();
   }
@@ -333,6 +435,55 @@ export function ModHeaderApp({ surface }: Props) {
     closeActionPicker();
   }
 
+  function addCspDirective() {
+    updateActiveGroup((group) => ({
+      ...group,
+      cspDirectives: [...(group.cspDirectives || []), createCspDirective()],
+    }));
+    closeActionPicker();
+  }
+
+  function addDomainFilter(target: DomainFilter['target'], excluded = false) {
+    updateActiveGroup((group) => ({
+      ...group,
+      domainFilters: [
+        ...(group.domainFilters || []),
+        { id: createId('domain'), enabled: true, domain: '', target, excluded },
+      ],
+    }));
+    closeActionPicker();
+  }
+
+  async function addBrowserFilter(type: BrowserScopeType) {
+    try {
+      const captured = await captureCurrentBrowserScope(type);
+      updateActiveGroup((group) => ({
+        ...group,
+        browserFilters: [
+          ...(group.browserFilters || []),
+          { id: createId('scope'), enabled: true, ...captured },
+        ],
+      }));
+      closeActionPicker();
+    } catch (error) {
+      setSaveState('error');
+      setSaveError(error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  function addMethodFilter() {
+    updateActiveGroup((group) => ({
+      ...group,
+      requestMethods: group.requestMethods?.length ? group.requestMethods : ['get'],
+    }));
+    closeActionPicker();
+  }
+
+  function addAutoOff() {
+    updateActiveGroup((group) => ({ ...group, autoOffAt: Date.now() + 30 * 60_000 }));
+    closeActionPicker();
+  }
+
   function openExportPanel() {
     setTransferText(stringifyPortableState(state));
     setTransferMessage('Export ready');
@@ -345,6 +496,12 @@ export function ModHeaderApp({ surface }: Props) {
     setTransferMode('import');
   }
 
+  function openRuleInspector() {
+    setTransferText(JSON.stringify(compiledRules.all, null, 2));
+    setTransferMessage(`${compiledRules.all.length} compiled dynamic rules`);
+    setTransferMode('rules');
+  }
+
   function applyImport() {
     const result = parsePortableState(transferText);
 
@@ -353,11 +510,32 @@ export function ModHeaderApp({ surface }: Props) {
       return;
     }
 
-    commitState(() => result.state);
-    setTransferMessage(`Imported ${result.state.groups.length} profiles`);
+    const next =
+      importMode === 'merge' ? mergePortableState(stateRef.current, result.state) : result.state;
+    commitState(() => next);
+    setTransferMessage(
+      `${importMode === 'merge' ? 'Merged' : 'Imported'} ${result.state.groups.length} profiles`,
+    );
     setTransferMode('idle');
     setTransferText('');
   }
+
+  useEffect(() => {
+    function handleShortcut(event: KeyboardEvent) {
+      if (!(event.metaKey || event.ctrlKey)) return;
+      if (event.key.toLowerCase() === 'z') {
+        event.preventDefault();
+        if (event.shiftKey) redoLastChange();
+        else undoLastChange();
+      }
+      if (event.key.toLowerCase() === 's') {
+        event.preventDefault();
+        void saverRef.current?.flush();
+      }
+    }
+    window.addEventListener('keydown', handleShortcut);
+    return () => window.removeEventListener('keydown', handleShortcut);
+  }, [history]);
 
   if (!activeGroup) {
     return null;
@@ -386,6 +564,7 @@ export function ModHeaderApp({ surface }: Props) {
           activeGroupId={state.activeGroupId}
           onSelect={selectGroup}
           onAdd={addGroup}
+          onMove={moveGroup}
         />
         <section className="app-workspace flex min-w-0 flex-1 flex-col">
           <HeaderBar
@@ -399,7 +578,9 @@ export function ModHeaderApp({ surface }: Props) {
             onDuplicate={duplicateActiveGroup}
             onRemove={removeActiveGroup}
             onUndo={undoLastChange}
+            onRedo={redoLastChange}
             undoDisabled={history.past.length === 0}
+            redoDisabled={history.future.length === 0}
             removeDisabled={state.groups.length === 1}
           />
           <AnimatePresence initial={false}>
@@ -416,6 +597,16 @@ export function ModHeaderApp({ surface }: Props) {
                 <span className="min-w-0 break-words">
                   <strong className="font-semibold">Save failed:</strong> {saveError}
                 </span>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="ghost"
+                  className="ml-auto h-6 shrink-0 px-2 text-destructive"
+                  onClick={() => void saverRef.current?.retry()}
+                >
+                  <RefreshCw aria-hidden="true" data-icon="inline-start" />
+                  Retry
+                </Button>
               </motion.div>
             ) : null}
           </AnimatePresence>
@@ -459,6 +650,7 @@ export function ModHeaderApp({ surface }: Props) {
                       addLabel="Add request header"
                       headers={activeGroup.requestHeaders}
                       scope="request"
+                      issueById={issueById}
                       onChange={(requestHeaders) =>
                         updateActiveGroup((group) => ({ ...group, requestHeaders }))
                       }
@@ -501,8 +693,98 @@ export function ModHeaderApp({ surface }: Props) {
                       addLabel="Add response header"
                       headers={activeGroup.responseHeaders}
                       scope="response"
+                      issueById={issueById}
                       onChange={(responseHeaders) =>
                         updateActiveGroup((group) => ({ ...group, responseHeaders }))
+                      }
+                    />
+                  </RuleSection>
+                ) : null}
+
+                {activeGroup.requestCookies?.length || activeGroup.responseCookies?.length ? (
+                  <RuleSection
+                    key="structured-cookies"
+                    title="Cookies"
+                    checked={[
+                      ...(activeGroup.requestCookies || []),
+                      ...(activeGroup.responseCookies || []),
+                    ].some((cookie) => cookie.enabled)}
+                    badge={`${[...(activeGroup.requestCookies || []), ...(activeGroup.responseCookies || [])].filter((cookie) => cookie.enabled && cookie.name.trim()).length} active`}
+                    onToggle={(enabled) =>
+                      updateActiveGroup((group) => ({
+                        ...group,
+                        requestCookies: (group.requestCookies || []).map((cookie) => ({
+                          ...cookie,
+                          enabled,
+                        })),
+                        responseCookies: (group.responseCookies || []).map((cookie) => ({
+                          ...cookie,
+                          enabled,
+                        })),
+                      }))
+                    }
+                    onAdd={addCookieHeader}
+                    onClear={() =>
+                      updateActiveGroup((group) => ({
+                        ...group,
+                        requestCookies: [],
+                        responseCookies: [],
+                      }))
+                    }
+                    onSort={() =>
+                      updateActiveGroup((group) => ({
+                        ...group,
+                        requestCookies: sortCookies(group.requestCookies || []),
+                        responseCookies: sortCookies(group.responseCookies || []),
+                      }))
+                    }
+                  >
+                    <CookieTable
+                      requestCookies={activeGroup.requestCookies || []}
+                      responseCookies={activeGroup.responseCookies || []}
+                      issueById={issueById}
+                      onChange={(requestCookies, responseCookies) =>
+                        updateActiveGroup((group) => ({
+                          ...group,
+                          requestCookies,
+                          responseCookies,
+                        }))
+                      }
+                    />
+                  </RuleSection>
+                ) : null}
+
+                {activeGroup.cspDirectives?.length ? (
+                  <RuleSection
+                    key="csp"
+                    title="Content Security Policy"
+                    checked={activeGroup.cspDirectives.some((directive) => directive.enabled)}
+                    badge={`${activeGroup.cspDirectives.filter((directive) => directive.enabled && directive.name.trim()).length} active`}
+                    onToggle={(enabled) =>
+                      updateActiveGroup((group) => ({
+                        ...group,
+                        cspDirectives: (group.cspDirectives || []).map((directive) => ({
+                          ...directive,
+                          enabled,
+                        })),
+                      }))
+                    }
+                    onAdd={addCspDirective}
+                    onClear={() => updateActiveGroup((group) => ({ ...group, cspDirectives: [] }))}
+                    onSort={() =>
+                      updateActiveGroup((group) => ({
+                        ...group,
+                        cspDirectives: [...(group.cspDirectives || [])].sort((a, b) =>
+                          compareText(a.name, b.name),
+                        ),
+                      }))
+                    }
+                  >
+                    <CspTable
+                      directives={activeGroup.cspDirectives}
+                      issueById={issueById}
+                      onChange={(cspDirectives) =>
+                        updateActiveGroup((group) => ({ ...group, cspDirectives }))
                       }
                     />
                   </RuleSection>
@@ -599,7 +881,139 @@ export function ModHeaderApp({ surface }: Props) {
                   >
                     <FilterTable
                       filters={activeGroup.filters}
+                      issueById={issueById}
                       onChange={(filters) => updateActiveGroup((group) => ({ ...group, filters }))}
+                    />
+                  </RuleSection>
+                ) : null}
+
+                {activeGroup.domainFilters?.length ? (
+                  <RuleSection
+                    key="domains"
+                    title="Domain filters"
+                    checked={activeGroup.domainFilters.some((filter) => filter.enabled)}
+                    badge={`${activeGroup.domainFilters.filter((filter) => filter.enabled && filter.domain.trim()).length} active`}
+                    onToggle={(enabled) =>
+                      updateActiveGroup((group) => ({
+                        ...group,
+                        domainFilters: (group.domainFilters || []).map((filter) => ({
+                          ...filter,
+                          enabled,
+                        })),
+                      }))
+                    }
+                    onAdd={() => addDomainFilter('request')}
+                    onClear={() => updateActiveGroup((group) => ({ ...group, domainFilters: [] }))}
+                    onSort={() =>
+                      updateActiveGroup((group) => ({
+                        ...group,
+                        domainFilters: [...(group.domainFilters || [])].sort((a, b) =>
+                          compareText(a.domain, b.domain),
+                        ),
+                      }))
+                    }
+                  >
+                    <DomainFilterTable
+                      filters={activeGroup.domainFilters}
+                      issueById={issueById}
+                      onChange={(domainFilters) =>
+                        updateActiveGroup((group) => ({ ...group, domainFilters }))
+                      }
+                    />
+                  </RuleSection>
+                ) : null}
+
+                {activeGroup.browserFilters?.length ? (
+                  <RuleSection
+                    key="browser-scopes"
+                    title="Browser scopes"
+                    checked={activeGroup.browserFilters.some((filter) => filter.enabled)}
+                    badge={`${activeGroup.browserFilters.filter((filter) => filter.enabled).length} active`}
+                    onToggle={(enabled) =>
+                      updateActiveGroup((group) => ({
+                        ...group,
+                        browserFilters: (group.browserFilters || []).map((filter) => ({
+                          ...filter,
+                          enabled,
+                        })),
+                      }))
+                    }
+                    onAdd={() => void addBrowserFilter('tab')}
+                    onClear={() => updateActiveGroup((group) => ({ ...group, browserFilters: [] }))}
+                    onSort={() =>
+                      updateActiveGroup((group) => ({
+                        ...group,
+                        browserFilters: [...(group.browserFilters || [])].sort((a, b) =>
+                          compareText(a.label, b.label),
+                        ),
+                      }))
+                    }
+                  >
+                    <BrowserScopeTable
+                      filters={activeGroup.browserFilters}
+                      onChange={(browserFilters) =>
+                        updateActiveGroup((group) => ({ ...group, browserFilters }))
+                      }
+                    />
+                  </RuleSection>
+                ) : null}
+
+                {activeGroup.requestMethods?.length ? (
+                  <RuleSection
+                    key="request-methods"
+                    title="Request methods"
+                    checked={activeGroup.requestMethods.length > 0}
+                    badge={`${activeGroup.requestMethods.length} active`}
+                    onToggle={(enabled) =>
+                      updateActiveGroup((group) => ({
+                        ...group,
+                        requestMethods: enabled ? ['get'] : [],
+                      }))
+                    }
+                    onAdd={addMethodFilter}
+                    onClear={() => updateActiveGroup((group) => ({ ...group, requestMethods: [] }))}
+                    onSort={() =>
+                      updateActiveGroup((group) => ({
+                        ...group,
+                        requestMethods: REQUEST_METHODS.filter((method) =>
+                          group.requestMethods?.includes(method),
+                        ),
+                      }))
+                    }
+                  >
+                    <MethodGrid
+                      methods={activeGroup.requestMethods}
+                      onChange={(requestMethods) =>
+                        updateActiveGroup((group) => ({ ...group, requestMethods }))
+                      }
+                    />
+                  </RuleSection>
+                ) : null}
+
+                {activeGroup.autoOffAt ? (
+                  <RuleSection
+                    key="auto-off"
+                    title="Auto off"
+                    checked={activeGroup.autoOffAt > clockNow}
+                    badge={activeGroup.autoOffAt > clockNow ? 'scheduled' : 'expired'}
+                    onToggle={(enabled) =>
+                      updateActiveGroup((group) => ({
+                        ...group,
+                        autoOffAt: enabled ? Date.now() + 30 * 60_000 : undefined,
+                      }))
+                    }
+                    onAdd={addAutoOff}
+                    onClear={() =>
+                      updateActiveGroup((group) => ({ ...group, autoOffAt: undefined }))
+                    }
+                    onSort={() => undefined}
+                  >
+                    <AutoOffEditor
+                      value={activeGroup.autoOffAt}
+                      now={clockNow}
+                      onChange={(autoOffAt) =>
+                        updateActiveGroup((group) => ({ ...group, autoOffAt }))
+                      }
                     />
                   </RuleSection>
                 ) : null}
@@ -636,6 +1050,7 @@ export function ModHeaderApp({ surface }: Props) {
                   >
                     <RedirectTable
                       redirects={activeGroup.redirects}
+                      issueById={issueById}
                       hasEnabledFilter={activeGroup.filters.some(
                         (filter) => filter.enabled && filter.pattern.trim(),
                       )}
@@ -699,8 +1114,15 @@ export function ModHeaderApp({ surface }: Props) {
               transferMessage={transferMessage}
               onOpenExport={openExportPanel}
               onOpenImport={openImportPanel}
+              onInspectRules={openRuleInspector}
               onChangeTransferText={setTransferText}
               onApplyImport={applyImport}
+              importMode={importMode}
+              onImportModeChange={setImportMode}
+              syncEnabled={state.syncEnabled === true}
+              onSyncChange={(syncEnabled) =>
+                commitState((current) => ({ ...current, syncEnabled }))
+              }
               onCloseTransfer={() => setTransferMode('idle')}
               onAddRequestHeader={addRequestHeader}
               onAddFilter={addUrlFilter}
@@ -720,6 +1142,15 @@ export function ModHeaderApp({ surface }: Props) {
           onAddSetCookie={addSetCookieHeader}
           onAddUrlFilter={addUrlFilter}
           onAddResourceFilter={addResourceFilter}
+          onAddCsp={addCspDirective}
+          onAddRequestDomain={() => addDomainFilter('request')}
+          onAddExcludedDomain={() => addDomainFilter('request', true)}
+          onAddTabDomain={() => addDomainFilter('tab')}
+          onAddTab={() => void addBrowserFilter('tab')}
+          onAddTabGroup={() => void addBrowserFilter('tab-group')}
+          onAddWindow={() => void addBrowserFilter('window')}
+          onAddMethods={addMethodFilter}
+          onAddAutoOff={addAutoOff}
         />
       ) : null}
     </main>
@@ -731,9 +1162,10 @@ type ProfileRailProps = {
   activeGroupId: string;
   onSelect: (groupId: string) => void;
   onAdd: () => void;
+  onMove: (fromId: string, toId: string) => void;
 };
 
-function ProfileRail({ groups, activeGroupId, onSelect, onAdd }: ProfileRailProps) {
+function ProfileRail({ groups, activeGroupId, onSelect, onAdd, onMove }: ProfileRailProps) {
   return (
     <aside className="profile-rail flex w-14 shrink-0 flex-col border-r border-border bg-secondary max-[480px]:w-12">
       <Button
@@ -758,6 +1190,12 @@ function ProfileRail({ groups, activeGroupId, onSelect, onAdd }: ProfileRailProp
             )}
             variant="ghost"
             type="button"
+            title={group.name}
+            aria-label={`${group.name}, ${group.enabled ? 'enabled' : 'disabled'}`}
+            draggable
+            onDragStart={(event) => event.dataTransfer.setData('text/plain', group.id)}
+            onDragOver={(event) => event.preventDefault()}
+            onDrop={(event) => onMove(event.dataTransfer.getData('text/plain'), group.id)}
             onClick={() => onSelect(group.id)}
           >
             <span className="text-lg font-semibold leading-none">{index + 1}</span>
@@ -778,12 +1216,14 @@ type HeaderBarProps = {
   ruleCount: number;
   removeDisabled: boolean;
   undoDisabled: boolean;
+  redoDisabled: boolean;
   onChangeName: (name: string) => void;
   onToggle: (enabled: boolean) => void;
   onOpenActionPicker: () => void;
   onDuplicate: () => void;
   onRemove: () => void;
   onUndo: () => void;
+  onRedo: () => void;
 };
 
 function HeaderBar({
@@ -793,12 +1233,14 @@ function HeaderBar({
   ruleCount,
   removeDisabled,
   undoDisabled,
+  redoDisabled,
   onChangeName,
   onToggle,
   onOpenActionPicker,
   onDuplicate,
   onRemove,
   onUndo,
+  onRedo,
 }: HeaderBarProps) {
   return (
     <header className="command-bar flex h-11 shrink-0 items-center gap-2 bg-header-green px-3 text-white">
@@ -827,6 +1269,16 @@ function HeaderBar({
           onChange={(event) => onToggle(event.target.checked)}
         />
         <Button
+          aria-label="Redo"
+          size="icon"
+          variant="ghost"
+          className="motion-icon-button text-white hover:bg-white/15 hover:text-white max-[480px]:hidden"
+          disabled={redoDisabled}
+          onClick={onRedo}
+        >
+          <Redo2 aria-hidden="true" data-icon="inline-start" />
+        </Button>
+        <Button
           aria-label="Undo"
           size="icon"
           variant="ghost"
@@ -853,7 +1305,7 @@ function HeaderBar({
           className="motion-icon-button text-white hover:bg-white/15 hover:text-white max-[480px]:hidden"
           onClick={onDuplicate}
         >
-          <Redo2 aria-hidden="true" data-icon="inline-start" />
+          <Copy aria-hidden="true" data-icon="inline-start" />
         </Button>
         <Button
           aria-label="Delete group"
@@ -965,6 +1417,15 @@ type ActionPickerProps = {
   onAddSetCookie: () => void;
   onAddUrlFilter: () => void;
   onAddResourceFilter: () => void;
+  onAddCsp: () => void;
+  onAddRequestDomain: () => void;
+  onAddExcludedDomain: () => void;
+  onAddTabDomain: () => void;
+  onAddTab: () => void;
+  onAddTabGroup: () => void;
+  onAddWindow: () => void;
+  onAddMethods: () => void;
+  onAddAutoOff: () => void;
 };
 
 function ActionPicker({
@@ -978,6 +1439,15 @@ function ActionPicker({
   onAddSetCookie,
   onAddUrlFilter,
   onAddResourceFilter,
+  onAddCsp,
+  onAddRequestDomain,
+  onAddExcludedDomain,
+  onAddTabDomain,
+  onAddTab,
+  onAddTabGroup,
+  onAddWindow,
+  onAddMethods,
+  onAddAutoOff,
 }: ActionPickerProps) {
   return (
     <motion.div
@@ -1056,7 +1526,7 @@ function ActionPicker({
                 icon={ShieldCheck}
                 title="Content-Security-Policy"
                 description="Edit and test Content-Security-Policy response header"
-                disabled
+                onSelect={onAddCsp}
               />
               <ActionItem
                 icon={Cookie}
@@ -1078,7 +1548,7 @@ function ActionPicker({
                 title="Tab filter"
                 description="Restrict to the selected tabs"
                 popular
-                disabled
+                onSelect={onAddTab}
               />
               <ActionItem
                 icon={Globe2}
@@ -1091,13 +1561,25 @@ function ActionPicker({
                 icon={Filter}
                 title="Request domain filter"
                 description="Restrict requests to the specified domains"
-                disabled
+                onSelect={onAddRequestDomain}
               />
               <ActionItem
                 icon={Folder}
                 title="Tab group filter"
                 description="Restrict to the selected tab group"
-                disabled
+                onSelect={onAddTabGroup}
+              />
+              <ActionItem
+                icon={Monitor}
+                title="Window filter"
+                description="Restrict to the current browser window"
+                onSelect={onAddWindow}
+              />
+              <ActionItem
+                icon={Globe2}
+                title="Tab domain filter"
+                description="Restrict by the page that initiated the request"
+                onSelect={onAddTabDomain}
               />
               <ActionItem
                 icon={Filter}
@@ -1109,7 +1591,19 @@ function ActionPicker({
                 icon={Globe2}
                 title="Exclude request domain filter"
                 description="Deactivate when request domain matches a domain"
-                disabled
+                onSelect={onAddExcludedDomain}
+              />
+              <ActionItem
+                icon={Braces}
+                title="Request methods"
+                description="Restrict to selected HTTP request methods"
+                onSelect={onAddMethods}
+              />
+              <ActionItem
+                icon={Clock3}
+                title="Auto-off timer"
+                description="Deactivate this profile after a selected duration"
+                onSelect={onAddAutoOff}
               />
             </ActionList>
           )}
@@ -1182,10 +1676,11 @@ type HeaderTableProps = {
   addLabel: string;
   headers: RequestHeaderEntry[];
   scope: HeaderTarget;
+  issueById: Map<string, string>;
   onChange: (headers: RequestHeaderEntry[]) => void;
 };
 
-function HeaderTable({ addLabel, headers, scope, onChange }: HeaderTableProps) {
+function HeaderTable({ addLabel, headers, scope, issueById, onChange }: HeaderTableProps) {
   if (headers.length === 0) {
     return (
       <Button
@@ -1212,7 +1707,7 @@ function HeaderTable({ addLabel, headers, scope, onChange }: HeaderTableProps) {
       {headers.map((header) => (
         <div
           key={header.id}
-          className="motion-row grid min-h-10 grid-cols-[28px_minmax(0,1fr)_86px_minmax(0,1.2fr)_28px] items-center gap-2 border-b border-border px-3 last:border-b-0 max-[420px]:grid-cols-[28px_minmax(0,1fr)_28px] max-[420px]:gap-y-1 max-[420px]:py-2"
+          className="motion-row grid min-h-10 grid-cols-[28px_minmax(0,1fr)_86px_minmax(0,1.2fr)_28px] items-center gap-x-2 border-b border-border px-3 py-1 last:border-b-0 max-[420px]:grid-cols-[28px_minmax(0,1fr)_28px] max-[420px]:gap-y-1 max-[420px]:py-2"
         >
           <Checkbox
             aria-label="Enable header"
@@ -1253,7 +1748,10 @@ function HeaderTable({ addLabel, headers, scope, onChange }: HeaderTableProps) {
           </Select>
           <Input
             aria-label="Header value"
-            className="max-[420px]:col-start-2 max-[420px]:row-start-3"
+            className={cn(
+              'max-[420px]:col-start-2 max-[420px]:row-start-3',
+              issueById.has(header.id) && 'border-destructive',
+            )}
             placeholder={header.operation === 'remove' ? 'No value needed' : 'Value'}
             value={header.value}
             disabled={header.operation === 'remove'}
@@ -1271,6 +1769,28 @@ function HeaderTable({ addLabel, headers, scope, onChange }: HeaderTableProps) {
           >
             <Trash2 aria-hidden="true" data-icon="inline-start" />
           </Button>
+          {header.operation !== 'remove' ? (
+            <label className="col-start-4 flex items-center gap-1 py-0.5 text-[10px] text-muted-foreground max-[420px]:col-start-2">
+              <Checkbox
+                aria-label="Allow intentionally empty header value"
+                checked={header.allowEmptyValue === true}
+                onChange={(event) =>
+                  patchHeader(
+                    headers,
+                    header.id,
+                    { allowEmptyValue: event.target.checked },
+                    onChange,
+                  )
+                }
+              />
+              Allow empty · save-time variables: {'{{uuid}}'}, {'{{timestamp}}'}
+            </label>
+          ) : null}
+          {issueById.get(header.id) ? (
+            <span className="col-start-2 col-span-3 text-[10px] text-destructive">
+              {issueById.get(header.id)}
+            </span>
+          ) : null}
         </div>
       ))}
     </div>
@@ -1384,10 +1904,11 @@ function CookieShortcutRow({
 
 type FilterTableProps = {
   filters: UrlFilter[];
+  issueById: Map<string, string>;
   onChange: (filters: UrlFilter[]) => void;
 };
 
-function FilterTable({ filters, onChange }: FilterTableProps) {
+function FilterTable({ filters, issueById, onChange }: FilterTableProps) {
   if (filters.length === 0) {
     return (
       <Button
@@ -1409,7 +1930,7 @@ function FilterTable({ filters, onChange }: FilterTableProps) {
       {filters.map((filter) => (
         <div
           key={filter.id}
-          className="motion-row grid min-h-10 grid-cols-[28px_minmax(0,1fr)_24px_28px] items-center gap-2 border-b border-border px-3 last:border-b-0"
+          className="motion-row grid min-h-10 grid-cols-[28px_86px_minmax(0,1fr)_28px_28px] items-center gap-2 border-b border-border px-3 py-1 last:border-b-0"
         >
           <Checkbox
             aria-label="Enable filter"
@@ -1418,18 +1939,56 @@ function FilterTable({ filters, onChange }: FilterTableProps) {
               patchFilter(filters, filter.id, { enabled: event.target.checked }, onChange)
             }
           />
+          <Select
+            aria-label="URL match mode"
+            value={filter.matchType || 'contains'}
+            onChange={(event) =>
+              patchFilter(
+                filters,
+                filter.id,
+                { matchType: event.target.value as UrlFilter['matchType'] },
+                onChange,
+              )
+            }
+          >
+            <option value="contains">contains</option>
+            <option value="regex">regex</option>
+          </Select>
           <Input
             aria-label="URL filter"
             autoCapitalize="none"
             placeholder="Contains URL, e.g. example.com/api"
             spellCheck={false}
-            title="Plain text matches any part of the URL. Start with ^ to use a regular expression."
+            className={cn(issueById.has(filter.id) && 'border-destructive')}
+            title={
+              issueById.get(filter.id) ||
+              'Contains matches any part of a URL; regex uses a regular expression.'
+            }
             value={filter.pattern}
             onChange={(event) =>
               patchFilter(filters, filter.id, { pattern: event.target.value }, onChange)
             }
           />
-          <GripVertical aria-hidden="true" className="size-4 text-muted-foreground" />
+          <Button
+            aria-label="Use current host regex"
+            title="Use current host regex"
+            type="button"
+            size="icon"
+            variant="ghost"
+            className="motion-icon-button size-7"
+            onClick={() =>
+              void addCurrentHostFilter((current) =>
+                patchFilter(
+                  filters,
+                  filter.id,
+                  { pattern: current.pattern, matchType: 'regex' },
+                  onChange,
+                ),
+              )
+            }
+          >
+            <Globe2 aria-hidden="true" data-icon="inline-start" />
+          </Button>
           <Button
             aria-label="Delete filter"
             type="button"
@@ -1449,10 +2008,11 @@ function FilterTable({ filters, onChange }: FilterTableProps) {
 type RedirectTableProps = {
   redirects: UrlRedirect[];
   hasEnabledFilter: boolean;
+  issueById: Map<string, string>;
   onChange: (redirects: UrlRedirect[]) => void;
 };
 
-function RedirectTable({ redirects, hasEnabledFilter, onChange }: RedirectTableProps) {
+function RedirectTable({ redirects, hasEnabledFilter, issueById, onChange }: RedirectTableProps) {
   if (redirects.length === 0) {
     return (
       <Button
@@ -1469,7 +2029,7 @@ function RedirectTable({ redirects, hasEnabledFilter, onChange }: RedirectTableP
 
   return (
     <div className="border-t border-border">
-      {!hasEnabledFilter ? (
+      {!hasEnabledFilter && !redirects.some((redirect) => redirect.sourcePattern?.trim()) ? (
         <p className="border-b border-border bg-secondary/70 px-11 py-2 text-xs text-muted-foreground">
           Redirects require at least one enabled URL filter in this profile.
         </p>
@@ -1477,7 +2037,7 @@ function RedirectTable({ redirects, hasEnabledFilter, onChange }: RedirectTableP
       {redirects.map((redirect) => (
         <div
           key={redirect.id}
-          className="motion-row grid min-h-10 grid-cols-[28px_minmax(0,1fr)_28px] items-center gap-2 border-b border-border px-3 last:border-b-0"
+          className="motion-row grid min-h-10 grid-cols-[28px_82px_minmax(0,1fr)_minmax(0,1fr)_28px] items-center gap-2 border-b border-border px-3 py-1 last:border-b-0"
         >
           <Checkbox
             aria-label="Enable redirect"
@@ -1486,9 +2046,34 @@ function RedirectTable({ redirects, hasEnabledFilter, onChange }: RedirectTableP
               patchRedirect(redirects, redirect.id, { enabled: event.target.checked }, onChange)
             }
           />
+          <Select
+            aria-label="Redirect source mode"
+            value={redirect.sourceType || 'contains'}
+            onChange={(event) =>
+              patchRedirect(
+                redirects,
+                redirect.id,
+                { sourceType: event.target.value as UrlRedirect['sourceType'] },
+                onChange,
+              )
+            }
+          >
+            <option value="contains">contains</option>
+            <option value="regex">regex</option>
+          </Select>
+          <Input
+            aria-label="Redirect source pattern"
+            placeholder={hasEnabledFilter ? 'Optional: uses URL filters' : 'Source URL pattern'}
+            value={redirect.sourcePattern || ''}
+            onChange={(event) =>
+              patchRedirect(redirects, redirect.id, { sourcePattern: event.target.value }, onChange)
+            }
+          />
           <Input
             aria-label="Redirect target URL"
             placeholder="https://example.com/new-path"
+            className={cn(issueById.has(redirect.id) && 'border-destructive')}
+            title={issueById.get(redirect.id)}
             value={redirect.targetUrl}
             onChange={(event) =>
               patchRedirect(redirects, redirect.id, { targetUrl: event.target.value }, onChange)
@@ -1506,6 +2091,350 @@ function RedirectTable({ redirects, hasEnabledFilter, onChange }: RedirectTableP
           </Button>
         </div>
       ))}
+    </div>
+  );
+}
+
+function CookieTable({
+  requestCookies,
+  responseCookies,
+  issueById,
+  onChange,
+}: {
+  requestCookies: CookieEntry[];
+  responseCookies: CookieEntry[];
+  issueById: Map<string, string>;
+  onChange: (request: CookieEntry[], response: CookieEntry[]) => void;
+}) {
+  const rows = [
+    ...requestCookies.map((cookie) => ({ cookie, target: 'request' as const })),
+    ...responseCookies.map((cookie) => ({ cookie, target: 'response' as const })),
+  ];
+
+  return (
+    <div className="border-t border-border">
+      {rows.map(({ cookie, target }) => {
+        const list = target === 'request' ? requestCookies : responseCookies;
+        const update = (patch: Partial<CookieEntry>) => {
+          const next = list.map((item) => (item.id === cookie.id ? { ...item, ...patch } : item));
+          onChange(
+            target === 'request' ? next : requestCookies,
+            target === 'response' ? next : responseCookies,
+          );
+        };
+        return (
+          <div
+            key={cookie.id}
+            className="motion-row grid grid-cols-[28px_76px_82px_minmax(0,1fr)_minmax(0,1fr)_28px] items-center gap-2 border-b border-border px-3 py-1 last:border-b-0"
+          >
+            <Checkbox
+              aria-label="Enable cookie"
+              checked={cookie.enabled}
+              onChange={(event) => update({ enabled: event.target.checked })}
+            />
+            <Select
+              aria-label="Cookie target"
+              value={target}
+              onChange={(event) => {
+                const nextTarget = event.target.value;
+                const request = requestCookies.filter((item) => item.id !== cookie.id);
+                const response = responseCookies.filter((item) => item.id !== cookie.id);
+                if (nextTarget === 'request') request.push(cookie);
+                else response.push(cookie);
+                onChange(request, response);
+              }}
+            >
+              <option value="request">request</option>
+              <option value="response">response</option>
+            </Select>
+            <Select
+              aria-label="Cookie operation"
+              value={cookie.operation}
+              onChange={(event) =>
+                update({ operation: event.target.value as CookieEntry['operation'] })
+              }
+            >
+              <option value="append">append</option>
+              <option value="set">set</option>
+            </Select>
+            <Input
+              aria-label="Cookie name"
+              className={cn(issueById.has(cookie.id) && 'border-destructive')}
+              placeholder="name"
+              value={cookie.name}
+              onChange={(event) => update({ name: event.target.value })}
+            />
+            <Input
+              aria-label="Cookie value and attributes"
+              placeholder={target === 'response' ? 'value · Path=/; Secure' : 'value'}
+              value={
+                target === 'response'
+                  ? [cookie.value, cookie.attributes].filter(Boolean).join(' · ')
+                  : cookie.value
+              }
+              onChange={(event) => {
+                if (target === 'request') update({ value: event.target.value });
+                else {
+                  const [value, ...attributes] = event.target.value.split(' · ');
+                  update({ value, attributes: attributes.join(' · ') });
+                }
+              }}
+            />
+            <Button
+              aria-label="Delete cookie"
+              type="button"
+              size="icon"
+              variant="ghost"
+              className="motion-icon-button size-7 text-destructive"
+              onClick={() =>
+                onChange(
+                  requestCookies.filter((item) => item.id !== cookie.id),
+                  responseCookies.filter((item) => item.id !== cookie.id),
+                )
+              }
+            >
+              <Trash2 aria-hidden="true" data-icon="inline-start" />
+            </Button>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function CspTable({
+  directives,
+  issueById,
+  onChange,
+}: {
+  directives: CspDirective[];
+  issueById: Map<string, string>;
+  onChange: (value: CspDirective[]) => void;
+}) {
+  return (
+    <div className="border-t border-border">
+      {directives.map((directive) => (
+        <div
+          key={directive.id}
+          className="motion-row grid grid-cols-[28px_150px_minmax(0,1fr)_28px] items-center gap-2 border-b border-border px-3 py-1 last:border-b-0"
+        >
+          <Checkbox
+            aria-label="Enable CSP directive"
+            checked={directive.enabled}
+            onChange={(event) =>
+              onChange(patchItem(directives, directive.id, { enabled: event.target.checked }))
+            }
+          />
+          <Input
+            aria-label="CSP directive"
+            className={cn(issueById.has(directive.id) && 'border-destructive')}
+            placeholder="default-src"
+            value={directive.name}
+            onChange={(event) =>
+              onChange(patchItem(directives, directive.id, { name: event.target.value }))
+            }
+          />
+          <Input
+            aria-label="CSP value"
+            placeholder="'self' https:"
+            value={directive.value}
+            onChange={(event) =>
+              onChange(patchItem(directives, directive.id, { value: event.target.value }))
+            }
+          />
+          <Button
+            aria-label="Delete CSP directive"
+            type="button"
+            size="icon"
+            variant="ghost"
+            className="motion-icon-button size-7 text-destructive"
+            onClick={() => onChange(directives.filter((item) => item.id !== directive.id))}
+          >
+            <Trash2 aria-hidden="true" data-icon="inline-start" />
+          </Button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function DomainFilterTable({
+  filters,
+  issueById,
+  onChange,
+}: {
+  filters: DomainFilter[];
+  issueById: Map<string, string>;
+  onChange: (value: DomainFilter[]) => void;
+}) {
+  return (
+    <div className="border-t border-border">
+      {filters.map((filter) => (
+        <div
+          key={filter.id}
+          className="motion-row grid grid-cols-[28px_90px_88px_minmax(0,1fr)_28px] items-center gap-2 border-b border-border px-3 py-1 last:border-b-0"
+        >
+          <Checkbox
+            aria-label="Enable domain filter"
+            checked={filter.enabled}
+            onChange={(event) =>
+              onChange(patchItem(filters, filter.id, { enabled: event.target.checked }))
+            }
+          />
+          <Select
+            aria-label="Domain target"
+            value={filter.target}
+            onChange={(event) =>
+              onChange(
+                patchItem(filters, filter.id, {
+                  target: event.target.value as DomainFilter['target'],
+                }),
+              )
+            }
+          >
+            <option value="request">request</option>
+            <option value="tab">tab</option>
+          </Select>
+          <Select
+            aria-label="Domain inclusion"
+            value={filter.excluded ? 'exclude' : 'include'}
+            onChange={(event) =>
+              onChange(
+                patchItem(filters, filter.id, { excluded: event.target.value === 'exclude' }),
+              )
+            }
+          >
+            <option value="include">include</option>
+            <option value="exclude">exclude</option>
+          </Select>
+          <Input
+            aria-label="Domain"
+            className={cn(issueById.has(filter.id) && 'border-destructive')}
+            title={issueById.get(filter.id)}
+            placeholder="api.example.com"
+            value={filter.domain}
+            onChange={(event) =>
+              onChange(patchItem(filters, filter.id, { domain: event.target.value }))
+            }
+          />
+          <Button
+            aria-label="Delete domain filter"
+            type="button"
+            size="icon"
+            variant="ghost"
+            className="motion-icon-button size-7 text-destructive"
+            onClick={() => onChange(filters.filter((item) => item.id !== filter.id))}
+          >
+            <Trash2 aria-hidden="true" data-icon="inline-start" />
+          </Button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function BrowserScopeTable({
+  filters,
+  onChange,
+}: {
+  filters: NonNullable<HeaderGroup['browserFilters']>;
+  onChange: (value: NonNullable<HeaderGroup['browserFilters']>) => void;
+}) {
+  return (
+    <div className="border-t border-border">
+      {filters.map((filter) => (
+        <div
+          key={filter.id}
+          className="motion-row grid grid-cols-[28px_92px_minmax(0,1fr)_28px] items-center gap-2 border-b border-border px-3 py-1 last:border-b-0"
+        >
+          <Checkbox
+            aria-label="Enable browser scope"
+            checked={filter.enabled}
+            onChange={(event) =>
+              onChange(patchItem(filters, filter.id, { enabled: event.target.checked }))
+            }
+          />
+          <Badge className="justify-center">{filter.type}</Badge>
+          <span className="truncate text-xs" title={filter.label}>
+            {filter.label}
+          </span>
+          <Button
+            aria-label="Delete browser scope"
+            type="button"
+            size="icon"
+            variant="ghost"
+            className="motion-icon-button size-7 text-destructive"
+            onClick={() => onChange(filters.filter((item) => item.id !== filter.id))}
+          >
+            <Trash2 aria-hidden="true" data-icon="inline-start" />
+          </Button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function MethodGrid({
+  methods,
+  onChange,
+}: {
+  methods: RequestMethod[];
+  onChange: (value: RequestMethod[]) => void;
+}) {
+  const selected = new Set(methods);
+  return (
+    <div className="grid grid-cols-5 gap-1.5 border-t border-border px-3 py-2">
+      {REQUEST_METHODS.map((method) => (
+        <label
+          key={method}
+          className="motion-row flex items-center gap-1.5 border border-border bg-secondary/60 px-2 py-1 text-[11px]"
+        >
+          <Checkbox
+            checked={selected.has(method)}
+            onChange={(event) => {
+              const next = new Set(selected);
+              if (event.target.checked) next.add(method);
+              else next.delete(method);
+              onChange(REQUEST_METHODS.filter((item) => next.has(item)));
+            }}
+          />
+          {requestMethodLabel(method)}
+        </label>
+      ))}
+    </div>
+  );
+}
+
+function AutoOffEditor({
+  value,
+  now,
+  onChange,
+}: {
+  value: number;
+  now: number;
+  onChange: (value: number | undefined) => void;
+}) {
+  const remaining = Math.max(0, Math.ceil((value - now) / 60_000));
+  return (
+    <div className="flex items-center gap-2 border-t border-border px-3 py-2">
+      <Clock3 aria-hidden="true" className="size-4 text-header-blue" />
+      <span className="min-w-0 flex-1 text-xs text-muted-foreground">
+        {remaining ? `${remaining} minutes remaining` : 'Timer expired'}
+      </span>
+      {[15, 30, 60].map((minutes) => (
+        <Button
+          key={minutes}
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => onChange(Date.now() + minutes * 60_000)}
+        >
+          {minutes}m
+        </Button>
+      ))}
+      <Button type="button" variant="ghost" size="sm" onClick={() => onChange(undefined)}>
+        Off
+      </Button>
     </div>
   );
 }
@@ -1541,15 +2470,20 @@ function ResourceTypeGrid({ resourceTypes, onChange }: ResourceTypeGridProps) {
 
 type ApplyNoticeProps = {
   ruleCount: number;
-  transferMode: 'idle' | 'export' | 'import';
+  transferMode: 'idle' | 'export' | 'import' | 'rules';
   transferText: string;
   transferMessage: string;
   onAddRequestHeader: () => void;
   onAddFilter: () => void;
   onOpenExport: () => void;
   onOpenImport: () => void;
+  onInspectRules: () => void;
   onChangeTransferText: (text: string) => void;
   onApplyImport: () => void;
+  importMode: 'replace' | 'merge';
+  onImportModeChange: (value: 'replace' | 'merge') => void;
+  syncEnabled: boolean;
+  onSyncChange: (enabled: boolean) => void;
   onCloseTransfer: () => void;
 };
 
@@ -1562,8 +2496,13 @@ function ApplyNotice({
   onAddFilter,
   onOpenExport,
   onOpenImport,
+  onInspectRules,
   onChangeTransferText,
   onApplyImport,
+  importMode,
+  onImportModeChange,
+  syncEnabled,
+  onSyncChange,
   onCloseTransfer,
 }: ApplyNoticeProps) {
   return (
@@ -1577,10 +2516,18 @@ function ApplyNotice({
           <Filter aria-hidden="true" data-icon="inline-start" />
           Filter
         </Button>
-        <Button type="button" variant="outline" size="sm">
+        <Button type="button" variant="outline" size="sm" onClick={onInspectRules}>
           <ExternalLink aria-hidden="true" data-icon="inline-start" />
           {ruleCount} dynamic rules
         </Button>
+        <label className="ml-auto flex items-center gap-2 text-xs text-muted-foreground">
+          Browser sync
+          <Switch
+            aria-label="Sync profiles between browsers"
+            checked={syncEnabled}
+            onChange={(event) => onSyncChange(event.target.checked)}
+          />
+        </label>
         <Button
           data-testid="local-export"
           type="button"
@@ -1609,18 +2556,74 @@ function ApplyNotice({
         <div className="flex flex-col gap-2 border-t border-border pt-3">
           <div className="flex items-center gap-2">
             <h3 className="min-w-0 flex-1 text-xs font-semibold uppercase text-muted-foreground">
-              {transferMode === 'export' ? 'Local export JSON' : 'Local import JSON'}
+              {transferMode === 'export'
+                ? 'Local export JSON'
+                : transferMode === 'rules'
+                  ? 'Compiled DNR inspector'
+                  : 'Local import JSON'}
             </h3>
             {transferMode === 'import' ? (
-              <Button
-                data-testid="apply-local-import"
-                type="button"
-                size="sm"
-                onClick={onApplyImport}
-              >
-                <Check aria-hidden="true" data-icon="inline-start" />
-                Apply
-              </Button>
+              <>
+                <Select
+                  aria-label="Import behavior"
+                  className="h-8 w-24"
+                  value={importMode}
+                  onChange={(event) =>
+                    onImportModeChange(event.target.value as 'replace' | 'merge')
+                  }
+                >
+                  <option value="replace">replace</option>
+                  <option value="merge">merge</option>
+                </Select>
+                <label className="inline-flex">
+                  <input
+                    className="sr-only"
+                    type="file"
+                    accept="application/json,.json"
+                    onChange={(event) => {
+                      const file = event.target.files?.[0];
+                      if (file) void file.text().then(onChangeTransferText);
+                    }}
+                  />
+                  <span className="inline-flex h-8 cursor-pointer items-center gap-1.5 border border-input px-2 text-xs">
+                    <Upload className="size-3.5" />
+                    File
+                  </span>
+                </label>
+                <Button
+                  data-testid="apply-local-import"
+                  type="button"
+                  size="sm"
+                  onClick={onApplyImport}
+                >
+                  <Check aria-hidden="true" data-icon="inline-start" />
+                  Apply
+                </Button>
+              </>
+            ) : null}
+            {transferMode === 'export' ? (
+              <>
+                <Button
+                  aria-label="Copy backup JSON"
+                  type="button"
+                  variant="toolbar"
+                  size="icon"
+                  className="size-8"
+                  onClick={() => void navigator.clipboard.writeText(transferText)}
+                >
+                  <Clipboard aria-hidden="true" />
+                </Button>
+                <Button
+                  aria-label="Download backup JSON"
+                  type="button"
+                  variant="toolbar"
+                  size="icon"
+                  className="size-8"
+                  onClick={() => downloadJson(transferText)}
+                >
+                  <Download aria-hidden="true" />
+                </Button>
+              </>
             ) : null}
             <Button
               aria-label="Close local JSON panel"
@@ -1637,7 +2640,7 @@ function ApplyNotice({
             data-testid="local-json"
             aria-label={transferMode === 'export' ? 'Local export JSON' : 'Local import JSON'}
             className="h-36 w-full resize-y border border-input bg-background px-2 py-1.5 font-mono text-xs leading-5 outline-none transition-colors focus:border-ring"
-            readOnly={transferMode === 'export'}
+            readOnly={transferMode !== 'import'}
             spellCheck={false}
             value={transferText}
             onChange={(event) => onChangeTransferText(event.target.value)}
@@ -1673,6 +2676,7 @@ function createFilter(pattern = ''): UrlFilter {
     id: createId('filter'),
     enabled: true,
     pattern,
+    matchType: pattern.startsWith('^') ? 'regex' : 'contains',
   };
 }
 
@@ -1680,7 +2684,29 @@ function createRedirect(): UrlRedirect {
   return {
     id: createId('redirect'),
     enabled: true,
+    sourcePattern: '',
+    sourceType: 'contains',
     targetUrl: '',
+  };
+}
+
+function createCookie(operation: CookieEntry['operation']): CookieEntry {
+  return {
+    id: createId('cookie'),
+    enabled: true,
+    name: '',
+    value: '',
+    attributes: '',
+    operation,
+  };
+}
+
+function createCspDirective(): CspDirective {
+  return {
+    id: createId('csp'),
+    enabled: true,
+    name: 'default-src',
+    value: "'self'",
   };
 }
 
@@ -1780,6 +2806,10 @@ function sortRedirects(redirects: UrlRedirect[]): UrlRedirect[] {
   return [...redirects].sort((left, right) => compareText(left.targetUrl, right.targetUrl));
 }
 
+function sortCookies(cookies: CookieEntry[]): CookieEntry[] {
+  return [...cookies].sort((left, right) => compareText(left.name, right.name));
+}
+
 function sortResourceTypes(resourceTypes: ResourceType[]): ResourceType[] {
   const selected = new Set(resourceTypes);
   return RESOURCE_TYPES.filter((resourceType) => selected.has(resourceType));
@@ -1831,6 +2861,19 @@ function patchRedirect(
   onChange(
     redirects.map((redirect) => (redirect.id === id ? { ...redirect, ...patch } : redirect)),
   );
+}
+
+function patchItem<T extends { id: string }>(items: T[], id: string, patch: Partial<T>): T[] {
+  return items.map((item) => (item.id === id ? { ...item, ...patch } : item));
+}
+
+function downloadJson(text: string) {
+  const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+  const anchor = document.createElement('a');
+  anchor.href = url;
+  anchor.download = `m-header-${new Date().toISOString().slice(0, 10)}.json`;
+  anchor.click();
+  URL.revokeObjectURL(url);
 }
 
 function statusLabel(status: DebouncedSaveStatus, ruleCount: number): string {

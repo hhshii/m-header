@@ -1,17 +1,23 @@
 import type {
+  CookieEntry,
   HeaderGroup,
   HeaderState,
   RequestHeaderEntry,
-  ResourceType,
   UrlFilter,
   UrlRedirect,
 } from './types';
+import { resolveDynamicValues, type DynamicValueContext } from './dynamic-values';
 
 type HeaderTarget = 'request' | 'response';
 
 type CompiledFilterTarget = {
   kind: 'url' | 'regex';
   pattern: string;
+};
+
+export type RuleCompilationContext = DynamicValueContext & {
+  now?: number;
+  tabIdsByGroup?: Record<string, number[]>;
 };
 
 const REQUEST_APPEND_HEADERS = new Set([
@@ -38,25 +44,42 @@ const REQUEST_APPEND_HEADERS = new Set([
   'x-forwarded-for',
 ]);
 
-export function compileDynamicRules(state: HeaderState): chrome.declarativeNetRequest.Rule[] {
+export function compileDynamicRules(
+  state: HeaderState,
+  context: RuleCompilationContext = {},
+): chrome.declarativeNetRequest.Rule[] {
   const rules: chrome.declarativeNetRequest.Rule[] = [];
   let ruleId = 1;
+  const now = context.now ?? Date.now();
 
   state.groups.forEach((group, groupIndex) => {
     if (!group.enabled) return;
     if (group.resourceTypes.length === 0) return;
+    if (group.autoOffAt && group.autoOffAt <= now) return;
+
+    const baseCondition = buildBaseCondition(group, context.tabIdsByGroup?.[group.id]);
+    if (!baseCondition) return;
 
     const filters = buildFilterTargets(group.filters);
     const targets = filters.length > 0 ? filters : [undefined];
+    const requestHeaders = [
+      ...group.requestHeaders.map((header) => resolveHeaderValues(header, context)),
+      ...(group.requestCookies || []).map((cookie) => toRequestCookieHeader(cookie, context)),
+    ];
+    const responseHeaders = [
+      ...group.responseHeaders.map((header) => resolveHeaderValues(header, context)),
+      ...(group.responseCookies || []).map((cookie) => toResponseCookieHeader(cookie, context)),
+      ...toCspHeaders(group, context),
+    ];
 
     appendHeaderRules({
       rules,
       targets,
       ruleId,
       groupIndex,
-      headers: group.requestHeaders,
+      headers: requestHeaders,
       target: 'request',
-      resourceTypes: group.resourceTypes,
+      baseCondition,
     });
     ruleId = rules.length + 1;
 
@@ -65,9 +88,9 @@ export function compileDynamicRules(state: HeaderState): chrome.declarativeNetRe
       targets,
       ruleId,
       groupIndex,
-      headers: group.responseHeaders,
+      headers: responseHeaders,
       target: 'response',
-      resourceTypes: group.resourceTypes,
+      baseCondition,
     });
     ruleId = rules.length + 1;
 
@@ -77,7 +100,7 @@ export function compileDynamicRules(state: HeaderState): chrome.declarativeNetRe
       ruleId,
       groupIndex,
       redirects: group.redirects,
-      resourceTypes: group.resourceTypes,
+      baseCondition,
     });
     ruleId = rules.length + 1;
   });
@@ -91,7 +114,7 @@ type AppendRedirectRulesOptions = {
   ruleId: number;
   groupIndex: number;
   redirects: UrlRedirect[];
-  resourceTypes: ResourceType[];
+  baseCondition: chrome.declarativeNetRequest.RuleCondition;
 };
 
 function appendRedirectRules({
@@ -100,37 +123,46 @@ function appendRedirectRules({
   ruleId,
   groupIndex,
   redirects,
-  resourceTypes,
+  baseCondition,
 }: AppendRedirectRulesOptions) {
-  if (targets.length === 0) return;
-
   redirects.filter(isUsableRedirect).forEach((redirect, redirectIndex) => {
-    targets.forEach((filter) => {
+    const redirectTargets = redirect.sourcePattern?.trim()
+      ? [compileFilterTarget(redirect.sourcePattern, redirect.sourceType)]
+      : targets;
+
+    redirectTargets.forEach((filter) => {
       rules.push({
         id: ruleId,
         priority: 9000 - groupIndex * 100 - redirectIndex,
         action: {
           type: 'redirect',
-          redirect: {
-            url: redirect.targetUrl.trim(),
-          },
+          redirect:
+            redirect.sourceType === 'regex'
+              ? { regexSubstitution: redirect.targetUrl.trim() }
+              : { url: redirect.targetUrl.trim() },
         },
-        condition: toRuleCondition(filter, resourceTypes),
+        condition: toRuleCondition(filter, baseCondition),
       });
       ruleId += 1;
     });
   });
 }
 
-export function countEnabledGroupRules(group: HeaderGroup): number {
+export function countEnabledGroupRules(group: HeaderGroup, now = Date.now()): number {
   if (!group.enabled || group.resourceTypes.length === 0) return 0;
+  if (group.autoOffAt && group.autoOffAt <= now) return 0;
 
   const headerCount =
     countEnabledHeaderEntries(group.requestHeaders, 'request') +
-    countEnabledHeaderEntries(group.responseHeaders, 'response');
-  const redirectCount = group.filters.some(isUsableFilter)
-    ? countEnabledRedirectEntries(group.redirects)
-    : 0;
+    countEnabledHeaderEntries(group.responseHeaders, 'response') +
+    (group.requestCookies || []).filter(isUsableCookie).length +
+    (group.responseCookies || []).filter(isUsableCookie).length +
+    (toCspHeaders(group).length ? 1 : 0);
+  const redirectCount =
+    group.filters.some(isUsableFilter) ||
+    group.redirects.some((redirect) => redirect.sourcePattern?.trim())
+      ? countEnabledRedirectEntries(group.redirects)
+      : 0;
 
   return headerCount + redirectCount;
 }
@@ -157,7 +189,7 @@ type AppendHeaderRulesOptions = {
   groupIndex: number;
   headers: RequestHeaderEntry[];
   target: 'request' | 'response';
-  resourceTypes: ResourceType[];
+  baseCondition: chrome.declarativeNetRequest.RuleCondition;
 };
 
 function appendHeaderRules({
@@ -167,7 +199,7 @@ function appendHeaderRules({
   groupIndex,
   headers,
   target,
-  resourceTypes,
+  baseCondition,
 }: AppendHeaderRulesOptions) {
   headers
     .filter((header) => isUsableHeader(header, target))
@@ -182,7 +214,7 @@ function appendHeaderRules({
               ? { requestHeaders: [toHeaderModification(header, target)] }
               : { responseHeaders: [toHeaderModification(header, target)] }),
           },
-          condition: toRuleCondition(filter, resourceTypes),
+          condition: toRuleCondition(filter, baseCondition),
         });
         ruleId += 1;
       });
@@ -192,7 +224,9 @@ function appendHeaderRules({
 function isUsableHeader(header: RequestHeaderEntry, target: HeaderTarget): boolean {
   if (!header.enabled) return false;
   if (!header.name.trim()) return false;
-  if (header.operation !== 'remove' && !header.value.trim()) return false;
+  if (header.operation !== 'remove' && !header.value.trim() && !header.allowEmptyValue) {
+    return false;
+  }
   if (
     target === 'request' &&
     header.operation === 'append' &&
@@ -212,10 +246,9 @@ function isUsableFilter(filter: UrlFilter): boolean {
 }
 
 function buildFilterTargets(filters: UrlFilter[]): CompiledFilterTarget[] {
-  const usableFilters = filters.filter(isUsableFilter).map((filter) => ({
-    kind: isRegexPattern(filter.pattern.trim()) ? ('regex' as const) : ('url' as const),
-    pattern: filter.pattern.trim(),
-  }));
+  const usableFilters = filters
+    .filter(isUsableFilter)
+    .map((filter) => compileFilterTarget(filter.pattern, filter.matchType));
   const regexPatterns = [
     ...new Set(
       usableFilters.filter((filter) => filter.kind === 'regex').map((filter) => filter.pattern),
@@ -242,10 +275,14 @@ function buildFilterTargets(filters: UrlFilter[]): CompiledFilterTarget[] {
 }
 
 function isUsableRedirect(redirect: UrlRedirect): boolean {
-  return redirect.enabled && isAbsoluteHttpUrl(redirect.targetUrl);
+  if (!redirect.enabled || !isAbsoluteHttpTarget(redirect.targetUrl)) return false;
+  if (redirect.sourcePattern !== undefined && !redirect.sourcePattern.trim()) return false;
+  return true;
 }
 
-function isAbsoluteHttpUrl(value: string): boolean {
+function isAbsoluteHttpTarget(value: string): boolean {
+  if (/^https?:\/\//i.test(value.trim()) && value.includes('\\')) return true;
+
   try {
     const url = new URL(value.trim());
     return url.protocol === 'http:' || url.protocol === 'https:';
@@ -279,11 +316,9 @@ function toHeaderModification(
 
 function toRuleCondition(
   filter: CompiledFilterTarget | undefined,
-  resourceTypes: ResourceType[],
+  baseCondition: chrome.declarativeNetRequest.RuleCondition,
 ): chrome.declarativeNetRequest.RuleCondition {
-  const condition: chrome.declarativeNetRequest.RuleCondition = {
-    resourceTypes,
-  };
+  const condition: chrome.declarativeNetRequest.RuleCondition = { ...baseCondition };
 
   if (filter) {
     applyFilterCondition(condition, filter);
@@ -306,4 +341,135 @@ function applyFilterCondition(
 
 function isRegexPattern(pattern: string): boolean {
   return pattern.startsWith('^');
+}
+
+function compileFilterTarget(
+  pattern: string,
+  matchType?: UrlFilter['matchType'],
+): CompiledFilterTarget {
+  const normalized = pattern.trim();
+  return {
+    kind: matchType === 'regex' || (!matchType && isRegexPattern(normalized)) ? 'regex' : 'url',
+    pattern: normalized,
+  };
+}
+
+function buildBaseCondition(
+  group: HeaderGroup,
+  resolvedTabIds: number[] | undefined,
+): chrome.declarativeNetRequest.RuleCondition | undefined {
+  const condition: chrome.declarativeNetRequest.RuleCondition = {
+    resourceTypes: group.resourceTypes,
+  };
+  const domainFilters = (group.domainFilters || []).filter(
+    (filter) => filter.enabled && filter.domain.trim(),
+  );
+  const requestDomains = domainFilters
+    .filter((filter) => filter.target === 'request' && !filter.excluded)
+    .map((filter) => normalizeDomain(filter.domain));
+  const excludedRequestDomains = domainFilters
+    .filter((filter) => filter.target === 'request' && filter.excluded)
+    .map((filter) => normalizeDomain(filter.domain));
+  const initiatorDomains = domainFilters
+    .filter((filter) => filter.target === 'tab' && !filter.excluded)
+    .map((filter) => normalizeDomain(filter.domain));
+  const excludedInitiatorDomains = domainFilters
+    .filter((filter) => filter.target === 'tab' && filter.excluded)
+    .map((filter) => normalizeDomain(filter.domain));
+  const browserFilters = (group.browserFilters || []).filter((filter) => filter.enabled);
+
+  if (requestDomains.length) condition.requestDomains = [...new Set(requestDomains)];
+  if (excludedRequestDomains.length) {
+    condition.excludedRequestDomains = [...new Set(excludedRequestDomains)];
+  }
+  if (initiatorDomains.length) condition.initiatorDomains = [...new Set(initiatorDomains)];
+  if (excludedInitiatorDomains.length) {
+    condition.excludedInitiatorDomains = [...new Set(excludedInitiatorDomains)];
+  }
+  if (group.requestMethods?.length) condition.requestMethods = group.requestMethods;
+
+  if (browserFilters.length) {
+    const fallbackTabIds = browserFilters
+      .filter((filter) => filter.type === 'tab')
+      .map((filter) => filter.scopeId);
+    const tabIds = resolvedTabIds ?? fallbackTabIds;
+    if (!tabIds.length) return undefined;
+    condition.tabIds = [...new Set(tabIds)];
+  }
+
+  return condition;
+}
+
+function normalizeDomain(value: string): string {
+  return value
+    .trim()
+    .replace(/^https?:\/\//i, '')
+    .split('/')[0]
+    .replace(/^\.+|\.+$/g, '')
+    .toLowerCase();
+}
+
+function toRequestCookieHeader(
+  cookie: CookieEntry,
+  context: RuleCompilationContext = {},
+): RequestHeaderEntry {
+  return {
+    id: cookie.id,
+    enabled: isUsableCookie(cookie),
+    name: 'Cookie',
+    value: `${cookie.name.trim()}=${resolveDynamicValues(cookie.value, context)}`,
+    operation: cookie.operation,
+  };
+}
+
+function toResponseCookieHeader(
+  cookie: CookieEntry,
+  context: RuleCompilationContext = {},
+): RequestHeaderEntry {
+  const attributes = cookie.attributes.trim();
+  return {
+    id: cookie.id,
+    enabled: isUsableCookie(cookie),
+    name: 'Set-Cookie',
+    value: `${cookie.name.trim()}=${resolveDynamicValues(cookie.value, context)}${attributes ? `; ${resolveDynamicValues(attributes, context)}` : ''}`,
+    operation: cookie.operation,
+  };
+}
+
+function isUsableCookie(cookie: CookieEntry): boolean {
+  return cookie.enabled && Boolean(cookie.name.trim());
+}
+
+function toCspHeaders(
+  group: HeaderGroup,
+  context: RuleCompilationContext = {},
+): RequestHeaderEntry[] {
+  const value = (group.cspDirectives || [])
+    .filter((directive) => directive.enabled && directive.name.trim())
+    .map(
+      (directive) =>
+        `${directive.name.trim()}${directive.value.trim() ? ` ${resolveDynamicValues(directive.value.trim(), context)}` : ''}`,
+    )
+    .join('; ');
+
+  if (!value) return [];
+
+  return [
+    {
+      id: `csp-${group.id}`,
+      enabled: true,
+      name: 'Content-Security-Policy',
+      value,
+      operation: 'set',
+    },
+  ];
+}
+
+function resolveHeaderValues(
+  header: RequestHeaderEntry,
+  context: RuleCompilationContext,
+): RequestHeaderEntry {
+  return header.operation === 'remove'
+    ? header
+    : { ...header, value: resolveDynamicValues(header.value, context) };
 }

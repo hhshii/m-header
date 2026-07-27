@@ -32,6 +32,53 @@ describe('createRuleSynchronizer', () => {
       { header: 'X-Second', operation: 'set', value: 'yes' },
     ]);
   });
+
+  it('uses the actual compiled DNR rule count for the badge', async () => {
+    const state = createState('X-Multi');
+    state.groups[0].filters = [
+      { id: 'f1', enabled: true, pattern: 'alpha', matchType: 'contains' },
+      { id: 'f2', enabled: true, pattern: 'beta', matchType: 'contains' },
+    ];
+    const setBadgeText = vi.fn().mockResolvedValue(undefined);
+    const synchronize = createRuleSynchronizer({
+      loadState: vi.fn().mockResolvedValue(state),
+      getDynamicRules: vi.fn().mockResolvedValue([]),
+      updateDynamicRules: vi.fn().mockResolvedValue(undefined),
+      setBadgeText,
+      setBadgeBackgroundColor: vi.fn().mockResolvedValue(undefined),
+    });
+
+    const result = await synchronize();
+
+    expect(result.ruleCount).toBe(2);
+    expect(setBadgeText).toHaveBeenCalledWith({ text: '2' });
+  });
+
+  it('routes browser-scoped rules through the session rules API', async () => {
+    const state = createState('X-Tab');
+    state.groups[0].browserFilters = [
+      { id: 'scope-1', enabled: true, type: 'tab', scopeId: 42, label: 'Tab 42' },
+    ];
+    const updateDynamicRules = vi.fn().mockResolvedValue(undefined);
+    const updateSessionRules = vi.fn().mockResolvedValue(undefined);
+    const synchronize = createRuleSynchronizer({
+      loadState: vi.fn().mockResolvedValue(state),
+      getDynamicRules: vi.fn().mockResolvedValue([]),
+      updateDynamicRules,
+      getSessionRules: vi.fn().mockResolvedValue([]),
+      updateSessionRules,
+      setBadgeText: vi.fn().mockResolvedValue(undefined),
+      setBadgeBackgroundColor: vi.fn().mockResolvedValue(undefined),
+    });
+
+    await synchronize();
+
+    expect(updateDynamicRules).toHaveBeenCalledWith({
+      removeRuleIds: [],
+      addRules: [],
+    });
+    expect(updateSessionRules.mock.calls[0][0].addRules[0].condition.tabIds).toEqual([42]);
+  });
 });
 
 function createState(headerName: string): HeaderState {
