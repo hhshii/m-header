@@ -8,6 +8,7 @@ export type DebouncedSaveResult = {
 type DebouncedSaverOptions<T> = {
   delayMs: number;
   save: (value: T) => Promise<DebouncedSaveResult>;
+  onSchedule?: (value: T) => void | Promise<void>;
   onStatus?: (status: DebouncedSaveStatus, error?: string) => void;
 };
 
@@ -22,6 +23,7 @@ export type DebouncedSaver<T> = {
 export function createDebouncedSaver<T>({
   delayMs,
   save,
+  onSchedule,
   onStatus,
 }: DebouncedSaverOptions<T>): DebouncedSaver<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -48,12 +50,25 @@ export function createDebouncedSaver<T>({
     hasPendingValue = true;
     pendingIsReady = false;
     notify('pending');
+    persistScheduledValue(value);
 
     timer = setTimeout(() => {
       timer = undefined;
       pendingIsReady = true;
       void startReadySave();
     }, delayMs);
+  }
+
+  function persistScheduledValue(value: T) {
+    if (!onSchedule) return;
+
+    try {
+      void Promise.resolve(onSchedule(value)).catch((error: unknown) => {
+        notify('error', `Draft could not be saved: ${toErrorMessage(error)}`);
+      });
+    } catch (error) {
+      notify('error', `Draft could not be saved: ${toErrorMessage(error)}`);
+    }
   }
 
   function cancelPending() {

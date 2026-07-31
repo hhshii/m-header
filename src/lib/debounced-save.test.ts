@@ -28,6 +28,21 @@ describe('createDebouncedSaver', () => {
     expect(save).toHaveBeenCalledWith('latest');
   });
 
+  it('persists every scheduled draft immediately without waiting for the save delay', async () => {
+    const save = vi.fn().mockResolvedValue({ ok: true });
+    const persistDraft = vi.fn().mockResolvedValue(undefined);
+    const saver = createDebouncedSaver({
+      delayMs: 450,
+      save,
+      onSchedule: persistDraft,
+    });
+
+    saver.schedule('unfinished row');
+    await vi.waitFor(() => expect(persistDraft).toHaveBeenCalledWith('unfinished row'));
+
+    expect(save).not.toHaveBeenCalled();
+  });
+
   it('reports pending, saving, and saved as persistence progresses', async () => {
     const release = deferred<{ ok: boolean }>();
     const onStatus = vi.fn();

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDebouncedSaver } from './debounced-save';
 import { DEFAULT_RESOURCE_TYPES } from './resource-types';
-import { normalizeHeaderState, saveHeaderState } from './storage';
+import { normalizeHeaderState, persistHeaderDraft, saveHeaderState } from './storage';
 import type { HeaderState } from './types';
 
 describe('header edit save flow', () => {
@@ -46,6 +46,33 @@ describe('header edit save flow', () => {
       type: 'M_HEADER_APPLY_STATE',
       state: finalState,
     });
+  });
+
+  it('keeps the latest popup edit in durable draft storage before debounce fires', async () => {
+    const set = vi.fn().mockResolvedValue(undefined);
+    const sendMessage = vi.fn().mockResolvedValue({ ok: true, ruleCount: 1 });
+    vi.stubGlobal('chrome', {
+      storage: { local: { set } },
+      runtime: { sendMessage },
+    });
+    const saver = createDebouncedSaver<HeaderState>({
+      delayMs: 450,
+      onSchedule: (state) => persistHeaderDraft(state, { sourceId: 'popup-closing' }),
+      save: async (state) => saveHeaderState(state, { sourceId: 'popup-closing' }),
+    });
+
+    saver.schedule(createState('last character'));
+    await vi.waitFor(() =>
+      expect(set).toHaveBeenCalledWith({
+        mHeaderDraft: {
+          version: 2,
+          sourceId: 'popup-closing',
+          state: createState('last character'),
+        },
+      }),
+    );
+
+    expect(sendMessage).not.toHaveBeenCalled();
   });
 
   it('does not persist a stale draft after an external editor wins', async () => {

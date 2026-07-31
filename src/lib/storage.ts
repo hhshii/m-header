@@ -14,6 +14,7 @@ import type {
 } from './types';
 
 const STORAGE_KEY = 'mHeaderState';
+const DRAFT_STORAGE_KEY = 'mHeaderDraft';
 const STORAGE_VERSION = 2;
 
 type StoredHeaderState = {
@@ -28,6 +29,11 @@ type SaveHeaderStateOptions = {
 
 type HeaderStateChangeMetadata = {
   sourceId?: string;
+};
+
+export type HeaderDraft = {
+  sourceId?: string;
+  state: HeaderState;
 };
 
 export async function loadHeaderState(): Promise<HeaderState> {
@@ -47,6 +53,42 @@ export async function loadHeaderState(): Promise<HeaderState> {
   }
   if (local[STORAGE_KEY]) return normalizeHeaderState(local[STORAGE_KEY]);
   return DEFAULT_STATE;
+}
+
+export async function loadHeaderDraft(): Promise<HeaderDraft | undefined> {
+  let value: unknown;
+
+  if (!hasChromeStorage()) {
+    const raw = window.localStorage.getItem(DRAFT_STORAGE_KEY);
+    if (!raw) return undefined;
+    try {
+      value = JSON.parse(raw);
+    } catch {
+      return undefined;
+    }
+  } else {
+    if (!chrome.storage.local.get) return undefined;
+    value = (await chrome.storage.local.get(DRAFT_STORAGE_KEY))[DRAFT_STORAGE_KEY];
+  }
+
+  const draft = unwrapStoredHeaderState(value);
+  return isDraftState(draft.state)
+    ? { state: draft.state, ...(draft.sourceId ? { sourceId: draft.sourceId } : {}) }
+    : undefined;
+}
+
+export async function persistHeaderDraft(
+  state: HeaderState,
+  options: SaveHeaderStateOptions = {},
+): Promise<void> {
+  const stored = createStoredHeaderState(state, options.sourceId);
+
+  if (!hasChromeStorage()) {
+    window.localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(stored));
+    return;
+  }
+
+  await chrome.storage.local.set({ [DRAFT_STORAGE_KEY]: stored });
 }
 
 export async function saveHeaderState(
@@ -101,6 +143,7 @@ export async function saveHeaderState(
       error: `Rules were rolled back because storage failed: ${toErrorMessage(error)}`,
     };
   }
+  await discardMatchingHeaderDraft(state, options.sourceId);
   return response;
 }
 
@@ -129,6 +172,12 @@ export async function ensureHeaderState(): Promise<HeaderState> {
   return state;
 }
 
+export async function discardHeaderDraft(sourceId?: string): Promise<void> {
+  const draft = await loadHeaderDraft();
+  if (!draft || (sourceId && draft.sourceId !== sourceId)) return;
+  await removeHeaderDraft();
+}
+
 function hasChromeStorage(): boolean {
   return typeof chrome !== 'undefined' && Boolean(chrome.storage?.local);
 }
@@ -142,6 +191,29 @@ function loadFromLocalStorage(): HeaderState {
   } catch {
     return DEFAULT_STATE;
   }
+}
+
+async function discardMatchingHeaderDraft(state: HeaderState, sourceId?: string): Promise<void> {
+  const draft = await loadHeaderDraft();
+  if (!draft) return;
+  if (sourceId && draft.sourceId !== sourceId) return;
+  if (JSON.stringify(draft.state) !== JSON.stringify(state)) return;
+  await removeHeaderDraft();
+}
+
+async function removeHeaderDraft(): Promise<void> {
+  if (!hasChromeStorage()) {
+    window.localStorage.removeItem(DRAFT_STORAGE_KEY);
+    return;
+  }
+  if (chrome.storage.local.remove) {
+    await chrome.storage.local.remove(DRAFT_STORAGE_KEY);
+  }
+}
+
+function isDraftState(value: unknown): value is HeaderState {
+  const candidate = value as Partial<HeaderState> | undefined;
+  return Boolean(candidate && Array.isArray(candidate.groups) && candidate.groups.length > 0);
 }
 
 export function normalizeHeaderState(value: unknown): HeaderState {

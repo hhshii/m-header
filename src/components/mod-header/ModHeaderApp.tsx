@@ -55,7 +55,14 @@ import {
 import { REQUEST_METHODS, requestMethodLabel } from '@/lib/request-methods';
 import { DEFAULT_RESOURCE_TYPES, RESOURCE_TYPES, resourceTypeLabel } from '@/lib/resource-types';
 import { DEFAULT_STATE } from '@/lib/sample-state';
-import { loadHeaderState, saveHeaderState, subscribeHeaderState } from '@/lib/storage';
+import {
+  discardHeaderDraft,
+  loadHeaderDraft,
+  loadHeaderState,
+  persistHeaderDraft,
+  saveHeaderState,
+  subscribeHeaderState,
+} from '@/lib/storage';
 import { validateHeaderState } from '@/lib/validation';
 import type {
   BrowserScopeType,
@@ -111,6 +118,8 @@ export function ModHeaderApp({ surface }: Props) {
   if (!saverRef.current) {
     saverRef.current = createDebouncedSaver({
       delayMs: 450,
+      onSchedule: (nextState) =>
+        persistHeaderDraft(nextState, { sourceId: sourceIdRef.current || undefined }),
       save: async (nextState) =>
         saveHeaderState(nextState, { sourceId: sourceIdRef.current || undefined }),
       onStatus: (status, error) => {
@@ -122,11 +131,13 @@ export function ModHeaderApp({ surface }: Props) {
 
   useEffect(() => {
     let active = true;
-    loadHeaderState().then((nextState) => {
+    Promise.all([loadHeaderState(), loadHeaderDraft()]).then(([storedState, draft]) => {
       if (!active) return;
+      const nextState = draft?.state || storedState;
       stateRef.current = nextState;
       setState(nextState);
       setLoaded(true);
+      if (draft) saverRef.current?.schedule(nextState);
     });
     return () => {
       active = false;
@@ -141,6 +152,7 @@ export function ModHeaderApp({ surface }: Props) {
       if (JSON.stringify(nextState) === JSON.stringify(stateRef.current)) return;
 
       saverRef.current?.cancelPending();
+      void discardHeaderDraft(sourceIdRef.current || undefined);
       stateRef.current = nextState;
       setHistory({ past: [], future: [] });
       setState(nextState);

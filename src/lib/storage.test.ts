@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_RESOURCE_TYPES } from './resource-types';
-import { normalizeHeaderState, saveHeaderState, subscribeHeaderState } from './storage';
+import {
+  loadHeaderDraft,
+  normalizeHeaderState,
+  persistHeaderDraft,
+  saveHeaderState,
+  subscribeHeaderState,
+} from './storage';
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -327,6 +333,54 @@ describe('saveHeaderState', () => {
       ok: false,
       ruleCount: 0,
       error: 'The extension background worker did not return a save result.',
+    });
+  });
+});
+
+describe('header drafts', () => {
+  it('restores an incomplete rule immediately persisted before popup close', async () => {
+    const values: Record<string, unknown> = {};
+    vi.stubGlobal('chrome', {
+      storage: {
+        local: {
+          get: vi.fn(async (key: string) => ({ [key]: values[key] })),
+          set: vi.fn(async (next: Record<string, unknown>) => Object.assign(values, next)),
+          remove: vi.fn(async (key: string) => {
+            delete values[key];
+          }),
+        },
+      },
+    });
+    const draft = {
+      activeGroupId: 'g1',
+      groups: [
+        {
+          id: 'g1',
+          name: 'Draft',
+          enabled: true,
+          requestHeaders: [],
+          responseHeaders: [],
+          filters: [],
+          domainFilters: [
+            {
+              id: 'domain-empty',
+              enabled: true,
+              domain: '',
+              excluded: false,
+              target: 'request' as const,
+            },
+          ],
+          redirects: [],
+          resourceTypes: ['xmlhttprequest' as const],
+        },
+      ],
+    };
+
+    await persistHeaderDraft(draft, { sourceId: 'popup-1' });
+
+    await expect(loadHeaderDraft()).resolves.toEqual({
+      sourceId: 'popup-1',
+      state: draft,
     });
   });
 });
