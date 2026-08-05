@@ -557,18 +557,14 @@ export function ModHeaderApp({ surface }: Props) {
     <main
       className={cn(
         'relative flex min-w-0 overflow-hidden bg-background text-foreground',
-        surface === 'options'
-          ? 'options-surface h-screen justify-center p-4'
-          : 'popup-surface h-full w-full max-w-full',
+        surface === 'options' ? 'options-surface h-screen justify-center p-4' : 'popup-surface',
       )}
     >
       <motion.div
         layout
         className={cn(
           'motion-surface flex overflow-hidden border border-border bg-background',
-          surface === 'options'
-            ? 'h-[calc(100vh-2rem)] w-full max-w-5xl'
-            : 'h-full min-w-0 w-full max-w-full border-0',
+          surface === 'options' ? 'h-[calc(100vh-2rem)] w-full max-w-5xl' : 'min-w-0 border-0',
         )}
       >
         <ProfileRail

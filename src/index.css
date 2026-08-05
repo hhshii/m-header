@@ -27,6 +27,8 @@
 }
 
 :root {
+  --popup-width: 540px;
+  --popup-height: 640px;
   --background: 222 22% 7%;
   --foreground: 216 24% 91%;
   --card: 222 22% 10%;
@@ -61,20 +63,29 @@ body,
 }
 
 body {
-  width: 540px;
-  height: 640px;
-  min-height: 640px;
   overflow: hidden;
   background: hsl(var(--background));
   color: hsl(var(--foreground));
   font-family: var(--font-sans);
 }
 
-body:not(.options-body) #root,
-.popup-surface,
-.popup-surface > .motion-surface {
-  width: 100%;
-  max-width: 100%;
+html.popup-page,
+html.popup-page body,
+html.popup-page #root,
+html.popup-page .popup-surface,
+html.popup-page .popup-surface > .motion-surface {
+  width: var(--popup-width);
+  min-width: var(--popup-width);
+  max-width: var(--popup-width);
+  height: var(--popup-height);
+  min-height: var(--popup-height);
+  max-height: var(--popup-height);
+}
+
+html.popup-page,
+html.popup-page body,
+html.popup-page #root {
+  overflow: hidden;
 }
 
 .options-surface {
