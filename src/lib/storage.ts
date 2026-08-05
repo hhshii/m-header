@@ -13,8 +13,8 @@ import type {
   UrlRedirect,
 } from './types';
 
-const STORAGE_KEY = 'mHeaderState';
-const DRAFT_STORAGE_KEY = 'mHeaderDraft';
+export const HEADER_STATE_STORAGE_KEY = 'mHeaderState';
+export const HEADER_DRAFT_STORAGE_KEY = 'mHeaderDraft';
 const STORAGE_VERSION = 2;
 
 type StoredHeaderState = {
@@ -42,16 +42,18 @@ export async function loadHeaderState(): Promise<HeaderState> {
   }
 
   const [local, synced] = await Promise.all([
-    chrome.storage.local.get(STORAGE_KEY),
+    chrome.storage.local.get(HEADER_STATE_STORAGE_KEY),
     chrome.storage.sync?.get
-      ? chrome.storage.sync.get(STORAGE_KEY)
+      ? chrome.storage.sync.get(HEADER_STATE_STORAGE_KEY)
       : Promise.resolve({} as Record<string, unknown>),
   ]);
-  if (synced[STORAGE_KEY]) {
-    const syncState = normalizeHeaderState(synced[STORAGE_KEY]);
+  if (synced[HEADER_STATE_STORAGE_KEY]) {
+    const syncState = normalizeHeaderState(synced[HEADER_STATE_STORAGE_KEY]);
     if (syncState.syncEnabled) return syncState;
   }
-  if (local[STORAGE_KEY]) return normalizeHeaderState(local[STORAGE_KEY]);
+  if (local[HEADER_STATE_STORAGE_KEY]) {
+    return normalizeHeaderState(local[HEADER_STATE_STORAGE_KEY]);
+  }
   return DEFAULT_STATE;
 }
 
@@ -59,7 +61,7 @@ export async function loadHeaderDraft(): Promise<HeaderDraft | undefined> {
   let value: unknown;
 
   if (!hasChromeStorage()) {
-    const raw = window.localStorage.getItem(DRAFT_STORAGE_KEY);
+    const raw = window.localStorage.getItem(HEADER_DRAFT_STORAGE_KEY);
     if (!raw) return undefined;
     try {
       value = JSON.parse(raw);
@@ -68,7 +70,7 @@ export async function loadHeaderDraft(): Promise<HeaderDraft | undefined> {
     }
   } else {
     if (!chrome.storage.local.get) return undefined;
-    value = (await chrome.storage.local.get(DRAFT_STORAGE_KEY))[DRAFT_STORAGE_KEY];
+    value = (await chrome.storage.local.get(HEADER_DRAFT_STORAGE_KEY))[HEADER_DRAFT_STORAGE_KEY];
   }
 
   const draft = unwrapStoredHeaderState(value);
@@ -84,11 +86,50 @@ export async function persistHeaderDraft(
   const stored = createStoredHeaderState(state, options.sourceId);
 
   if (!hasChromeStorage()) {
-    window.localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(stored));
+    window.localStorage.setItem(HEADER_DRAFT_STORAGE_KEY, JSON.stringify(stored));
     return;
   }
 
-  await chrome.storage.local.set({ [DRAFT_STORAGE_KEY]: stored });
+  await chrome.storage.local.set({ [HEADER_DRAFT_STORAGE_KEY]: stored });
+}
+
+export async function persistCommittedHeaderState(
+  state: HeaderState,
+  options: SaveHeaderStateOptions = {},
+): Promise<void> {
+  const normalized = normalizeHeaderState(state);
+  const stored = createStoredHeaderState(normalized, options.sourceId);
+
+  if (!hasChromeStorage()) {
+    window.localStorage.setItem(HEADER_STATE_STORAGE_KEY, JSON.stringify(stored));
+    return;
+  }
+
+  const [previousStored, previousSynced] = await Promise.all([
+    chrome.storage.local.get
+      ? chrome.storage.local
+          .get(HEADER_STATE_STORAGE_KEY)
+          .then((value) => value[HEADER_STATE_STORAGE_KEY])
+      : Promise.resolve(undefined),
+    chrome.storage.sync?.get
+      ? chrome.storage.sync
+          .get(HEADER_STATE_STORAGE_KEY)
+          .then((value) => value[HEADER_STATE_STORAGE_KEY])
+      : Promise.resolve(undefined),
+  ]);
+
+  try {
+    if (normalized.syncEnabled && chrome.storage.sync) {
+      await chrome.storage.sync.set({ [HEADER_STATE_STORAGE_KEY]: stored });
+    } else if (chrome.storage.sync?.remove) {
+      await chrome.storage.sync.remove(HEADER_STATE_STORAGE_KEY);
+    }
+    await chrome.storage.local.set({ [HEADER_STATE_STORAGE_KEY]: stored });
+  } catch (error) {
+    await restoreStorageValue(chrome.storage.local, previousStored);
+    if (chrome.storage.sync) await restoreStorageValue(chrome.storage.sync, previousSynced);
+    throw error;
+  }
 }
 
 export async function saveHeaderState(
@@ -96,47 +137,28 @@ export async function saveHeaderState(
   options: SaveHeaderStateOptions = {},
 ): Promise<SaveResult> {
   const normalized = normalizeHeaderState(state);
-  const stored = createStoredHeaderState(normalized, options.sourceId);
 
   if (!hasChromeStorage()) {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(stored));
+    await persistCommittedHeaderState(normalized, options);
+    await discardMatchingHeaderDraft(state, options.sourceId);
     return { ok: true, ruleCount: 0 };
   }
 
-  const [previousStored, previousSynced] = await Promise.all([
-    chrome.storage.local.get
-      ? chrome.storage.local.get(STORAGE_KEY).then((value) => value[STORAGE_KEY])
-      : Promise.resolve(undefined),
-    chrome.storage.sync?.get
-      ? chrome.storage.sync.get(STORAGE_KEY).then((value) => value[STORAGE_KEY])
-      : Promise.resolve(undefined),
-  ]);
+  const previousState = await loadHeaderState().catch(() => DEFAULT_STATE);
   const response = normalizeSaveResult(
     await chrome.runtime.sendMessage({ type: 'M_HEADER_APPLY_STATE', state: normalized }),
   );
   if (!response.ok) return response;
 
   try {
-    if (normalized.syncEnabled && chrome.storage.sync) {
-      await chrome.storage.sync.set({ [STORAGE_KEY]: stored });
-    } else if (chrome.storage.sync?.remove) {
-      await chrome.storage.sync.remove(STORAGE_KEY);
-    }
-    await chrome.storage.local.set({ [STORAGE_KEY]: stored });
+    await persistCommittedHeaderState(normalized, options);
   } catch (error) {
     await chrome.runtime
       .sendMessage({
         type: 'M_HEADER_APPLY_STATE',
-        state: previousStored ? normalizeHeaderState(previousStored) : DEFAULT_STATE,
+        state: previousState,
       })
       .catch(() => undefined);
-    if (chrome.storage.sync) {
-      if (previousSynced) {
-        await chrome.storage.sync.set({ [STORAGE_KEY]: previousSynced }).catch(() => undefined);
-      } else if (chrome.storage.sync.remove) {
-        await chrome.storage.sync.remove(STORAGE_KEY).catch(() => undefined);
-      }
-    }
     return {
       ok: false,
       ruleCount: 0,
@@ -156,9 +178,11 @@ export function subscribeHeaderState(
     changes: Record<string, chrome.storage.StorageChange>,
     areaName: string,
   ) {
-    if ((areaName !== 'local' && areaName !== 'sync') || !(STORAGE_KEY in changes)) return;
-    if (areaName === 'sync' && changes[STORAGE_KEY].newValue === undefined) return;
-    const stored = unwrapStoredHeaderState(changes[STORAGE_KEY].newValue);
+    if ((areaName !== 'local' && areaName !== 'sync') || !(HEADER_STATE_STORAGE_KEY in changes)) {
+      return;
+    }
+    if (areaName === 'sync' && changes[HEADER_STATE_STORAGE_KEY].newValue === undefined) return;
+    const stored = unwrapStoredHeaderState(changes[HEADER_STATE_STORAGE_KEY].newValue);
     listener(normalizeHeaderState(stored.state), { sourceId: stored.sourceId });
   }
 
@@ -183,7 +207,7 @@ function hasChromeStorage(): boolean {
 }
 
 function loadFromLocalStorage(): HeaderState {
-  const raw = window.localStorage.getItem(STORAGE_KEY);
+  const raw = window.localStorage.getItem(HEADER_STATE_STORAGE_KEY);
   if (!raw) return DEFAULT_STATE;
 
   try {
@@ -193,7 +217,10 @@ function loadFromLocalStorage(): HeaderState {
   }
 }
 
-async function discardMatchingHeaderDraft(state: HeaderState, sourceId?: string): Promise<void> {
+export async function discardMatchingHeaderDraft(
+  state: HeaderState,
+  sourceId?: string,
+): Promise<void> {
   const draft = await loadHeaderDraft();
   if (!draft) return;
   if (sourceId && draft.sourceId !== sourceId) return;
@@ -203,11 +230,22 @@ async function discardMatchingHeaderDraft(state: HeaderState, sourceId?: string)
 
 async function removeHeaderDraft(): Promise<void> {
   if (!hasChromeStorage()) {
-    window.localStorage.removeItem(DRAFT_STORAGE_KEY);
+    window.localStorage.removeItem(HEADER_DRAFT_STORAGE_KEY);
     return;
   }
   if (chrome.storage.local.remove) {
-    await chrome.storage.local.remove(DRAFT_STORAGE_KEY);
+    await chrome.storage.local.remove(HEADER_DRAFT_STORAGE_KEY);
+  }
+}
+
+async function restoreStorageValue(
+  area: Pick<chrome.storage.StorageArea, 'remove' | 'set'>,
+  value: unknown,
+): Promise<void> {
+  if (value !== undefined) {
+    await area.set({ [HEADER_STATE_STORAGE_KEY]: value }).catch(() => undefined);
+  } else if (area.remove) {
+    await area.remove(HEADER_STATE_STORAGE_KEY).catch(() => undefined);
   }
 }
 

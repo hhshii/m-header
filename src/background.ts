@@ -1,4 +1,12 @@
-import { loadHeaderState } from './lib/storage';
+import { createDraftPromoter } from './lib/draft-sync';
+import {
+  discardMatchingHeaderDraft,
+  HEADER_DRAFT_STORAGE_KEY,
+  HEADER_STATE_STORAGE_KEY,
+  loadHeaderDraft,
+  loadHeaderState,
+  persistCommittedHeaderState,
+} from './lib/storage';
 import { createRuleSynchronizer } from './lib/rule-sync';
 import { resolveTabIdsByGroup } from './lib/browser-scope';
 import { validateHeaderState } from './lib/validation';
@@ -6,6 +14,7 @@ import type { HeaderState, SaveResult } from './lib/types';
 
 const AUTO_OFF_ALARM = 'm-header-auto-off';
 let lastAppliedFingerprint = '';
+let applyQueue = Promise.resolve<SaveResult>({ ok: true, ruleCount: 0 });
 
 const refreshDynamicRules = createRuleSynchronizer({
   loadState: loadHeaderState,
@@ -20,12 +29,21 @@ const refreshDynamicRules = createRuleSynchronizer({
   }),
 });
 
+const promoteHeaderDraft = createDraftPromoter({
+  applyState,
+  clearDraft: (draft) => discardMatchingHeaderDraft(draft.state, draft.sourceId),
+  getCurrentDraft: loadHeaderDraft,
+  loadCommittedState: loadHeaderState,
+  persistCommitted: (draft) =>
+    persistCommittedHeaderState(draft.state, { sourceId: draft.sourceId }),
+});
+
 chrome.runtime.onInstalled.addListener(() => {
-  void refreshAndSchedule();
+  void refreshAndPromoteDraft();
 });
 
 chrome.runtime.onStartup.addListener(() => {
-  void refreshAndSchedule();
+  void refreshAndPromoteDraft();
 });
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
@@ -58,21 +76,35 @@ chrome.tabs.onAttached.addListener(refreshForBrowserScope);
 chrome.tabs.onDetached.addListener(refreshForBrowserScope);
 chrome.tabs.onUpdated.addListener(refreshForBrowserScope);
 chrome.storage.onChanged.addListener((changes, areaName) => {
-  if ((areaName !== 'local' && areaName !== 'sync') || !changes.mHeaderState) return;
-  if (!changes.mHeaderState.newValue) {
+  if (areaName === 'local' && changes[HEADER_DRAFT_STORAGE_KEY]?.newValue) {
+    void promoteHeaderDraft();
+  }
+
+  if ((areaName !== 'local' && areaName !== 'sync') || !changes[HEADER_STATE_STORAGE_KEY]) {
+    return;
+  }
+  if (!changes[HEADER_STATE_STORAGE_KEY].newValue) {
     if (areaName === 'local') void refreshAndSchedule();
     return;
   }
   if (areaName === 'sync') {
-    void chrome.storage.local.set({ mHeaderState: changes.mHeaderState.newValue });
+    void chrome.storage.local.set({
+      [HEADER_STATE_STORAGE_KEY]: changes[HEADER_STATE_STORAGE_KEY].newValue,
+    });
   }
-  const stored = changes.mHeaderState.newValue as { state?: HeaderState };
-  const state = stored.state ?? (changes.mHeaderState.newValue as HeaderState);
+  const stored = changes[HEADER_STATE_STORAGE_KEY].newValue as { state?: HeaderState };
+  const state = stored.state ?? (changes[HEADER_STATE_STORAGE_KEY].newValue as HeaderState);
   if (JSON.stringify(state) === lastAppliedFingerprint) return;
   void applyState(state);
 });
 
-async function applyState(state?: HeaderState): Promise<SaveResult> {
+function applyState(state?: HeaderState): Promise<SaveResult> {
+  const operation = applyQueue.then(() => applyStateNow(state));
+  applyQueue = operation.catch(() => ({ ok: false, ruleCount: 0 }));
+  return operation;
+}
+
+async function applyStateNow(state?: HeaderState): Promise<SaveResult> {
   const nextState = state ?? (await loadHeaderState());
   const issue = validateHeaderState(nextState)[0];
   if (issue) {
@@ -111,6 +143,11 @@ async function validateChromeRegexes(state: HeaderState): Promise<string | undef
 
 async function refreshAndSchedule() {
   await applyState();
+}
+
+async function refreshAndPromoteDraft() {
+  await refreshAndSchedule();
+  await promoteHeaderDraft();
 }
 
 function refreshForBrowserScope() {

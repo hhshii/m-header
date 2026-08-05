@@ -556,10 +556,10 @@ export function ModHeaderApp({ surface }: Props) {
   return (
     <main
       className={cn(
-        'relative flex overflow-hidden bg-background text-foreground',
+        'relative flex min-w-0 overflow-hidden bg-background text-foreground',
         surface === 'options'
           ? 'options-surface h-screen justify-center p-4'
-          : 'h-[640px] w-[540px]',
+          : 'popup-surface h-full w-full max-w-full',
       )}
     >
       <motion.div
@@ -568,7 +568,7 @@ export function ModHeaderApp({ surface }: Props) {
           'motion-surface flex overflow-hidden border border-border bg-background',
           surface === 'options'
             ? 'h-[calc(100vh-2rem)] w-full max-w-5xl'
-            : 'h-full w-full border-0',
+            : 'h-full min-w-0 w-full max-w-full border-0',
         )}
       >
         <ProfileRail

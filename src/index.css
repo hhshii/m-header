@@ -70,6 +70,13 @@ body {
   font-family: var(--font-sans);
 }
 
+body:not(.options-body) #root,
+.popup-surface,
+.popup-surface > .motion-surface {
+  width: 100%;
+  max-width: 100%;
+}
+
 .options-surface {
   width: 100vw;
   min-height: 100vh;
