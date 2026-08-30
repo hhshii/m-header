@@ -379,6 +379,29 @@ describe('compileDynamicRules', () => {
     expect(rules[0].condition.urlFilter).toBe('||example.com/');
   });
 
+  it('uses enabled URL filters when the UI stores an empty redirect source pattern', () => {
+    const group = createGroup({
+      filters: [{ id: 'f1', enabled: true, pattern: '||example.com/' }],
+      redirects: [
+        {
+          id: 'r1',
+          enabled: true,
+          sourcePattern: '',
+          sourceType: 'contains',
+          targetUrl: 'https://example.org/replacement',
+        },
+      ],
+    });
+
+    const [rule] = compileDynamicRules({ activeGroupId: group.id, groups: [group] });
+
+    expect(rule.action).toEqual({
+      type: 'redirect',
+      redirect: { url: 'https://example.org/replacement' },
+    });
+    expect(rule.condition.urlFilter).toBe('||example.com/');
+  });
+
   it('does not redirect every request when a group has no enabled filters', () => {
     const state: HeaderState = {
       activeGroupId: 'g1',

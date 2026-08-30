@@ -101,6 +101,7 @@ export function ModHeaderApp({ surface }: Props) {
   const [loaded, setLoaded] = useState(false);
   const [saveState, setSaveState] = useState<DebouncedSaveStatus>('idle');
   const [saveError, setSaveError] = useState('');
+  const [actionError, setActionError] = useState('');
   const [transferMode, setTransferMode] = useState<'idle' | 'export' | 'import' | 'rules'>('idle');
   const [transferText, setTransferText] = useState('');
   const [transferMessage, setTransferMessage] = useState('');
@@ -111,6 +112,7 @@ export function ModHeaderApp({ surface }: Props) {
     active: chrome.declarativeNetRequest.Rule[];
   }>({ all: [], active: [] });
   const [actionPickerMode, setActionPickerMode] = useState<'mods' | 'filters' | null>(null);
+  const actionPickerTriggerRef = useRef<HTMLButtonElement>(null);
   const saverRef = useRef<DebouncedSaver<HeaderState> | null>(null);
 
   if (!sourceIdRef.current) sourceIdRef.current = createId('editor');
@@ -382,6 +384,7 @@ export function ModHeaderApp({ surface }: Props) {
   }
 
   function openActionPicker(mode: 'mods' | 'filters' = 'mods') {
+    setActionError('');
     setActionPickerMode(mode);
   }
 
@@ -478,8 +481,8 @@ export function ModHeaderApp({ surface }: Props) {
       }));
       closeActionPicker();
     } catch (error) {
-      setSaveState('error');
-      setSaveError(error instanceof Error ? error.message : String(error));
+      setActionError(error instanceof Error ? error.message : String(error));
+      closeActionPicker();
     }
   }
 
@@ -492,7 +495,9 @@ export function ModHeaderApp({ surface }: Props) {
   }
 
   function addAutoOff() {
-    updateActiveGroup((group) => ({ ...group, autoOffAt: Date.now() + 30 * 60_000 }));
+    const now = Date.now();
+    setClockNow(now);
+    updateActiveGroup((group) => ({ ...group, autoOffAt: now + 30 * 60_000 }));
     closeActionPicker();
   }
 
@@ -562,10 +567,12 @@ export function ModHeaderApp({ surface }: Props) {
     >
       <motion.div
         layout
+        aria-hidden={actionPickerMode ? true : undefined}
         className={cn(
           'motion-surface flex overflow-hidden border border-border bg-background',
           surface === 'options' ? 'h-[calc(100vh-2rem)] w-full max-w-5xl' : 'min-w-0 border-0',
         )}
+        inert={actionPickerMode ? true : undefined}
       >
         <ProfileRail
           groups={state.groups}
@@ -583,6 +590,7 @@ export function ModHeaderApp({ surface }: Props) {
             onChangeName={(name) => updateActiveGroup((group) => ({ ...group, name }))}
             onToggle={(enabled) => updateActiveGroup((group) => ({ ...group, enabled }))}
             onOpenActionPicker={() => openActionPicker('mods')}
+            actionPickerTriggerRef={actionPickerTriggerRef}
             onDuplicate={duplicateActiveGroup}
             onRemove={removeActiveGroup}
             onUndo={undoLastChange}
@@ -592,7 +600,7 @@ export function ModHeaderApp({ surface }: Props) {
             removeDisabled={state.groups.length === 1}
           />
           <AnimatePresence initial={false}>
-            {saveState === 'error' && saveError ? (
+            {actionError || (saveState === 'error' && saveError) ? (
               <motion.div
                 role="alert"
                 initial={{ opacity: 0, height: 0 }}
@@ -603,18 +611,34 @@ export function ModHeaderApp({ surface }: Props) {
               >
                 <CircleAlert aria-hidden="true" className="mt-0.5 size-3.5 shrink-0" />
                 <span className="min-w-0 break-words">
-                  <strong className="font-semibold">Save failed:</strong> {saveError}
+                  <strong className="font-semibold">
+                    {actionError ? 'Action failed:' : 'Save failed:'}
+                  </strong>{' '}
+                  {actionError || saveError}
                 </span>
-                <Button
-                  type="button"
-                  size="sm"
-                  variant="ghost"
-                  className="ml-auto h-6 shrink-0 px-2 text-destructive"
-                  onClick={() => void saverRef.current?.retry()}
-                >
-                  <RefreshCw aria-hidden="true" data-icon="inline-start" />
-                  Retry
-                </Button>
+                {actionError ? (
+                  <Button
+                    type="button"
+                    size="icon"
+                    variant="ghost"
+                    aria-label="Dismiss action error"
+                    className="motion-icon-button ml-auto size-6 shrink-0 text-destructive"
+                    onClick={() => setActionError('')}
+                  >
+                    <X aria-hidden="true" />
+                  </Button>
+                ) : (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="ml-auto h-6 shrink-0 px-2 text-destructive"
+                    onClick={() => void saverRef.current?.retry()}
+                  >
+                    <RefreshCw aria-hidden="true" data-icon="inline-start" />
+                    Retry
+                  </Button>
+                )}
               </motion.div>
             ) : null}
           </AnimatePresence>
@@ -1004,12 +1028,14 @@ export function ModHeaderApp({ surface }: Props) {
                     title="Auto off"
                     checked={activeGroup.autoOffAt > clockNow}
                     badge={activeGroup.autoOffAt > clockNow ? 'scheduled' : 'expired'}
-                    onToggle={(enabled) =>
+                    onToggle={(enabled) => {
+                      const now = Date.now();
+                      setClockNow(now);
                       updateActiveGroup((group) => ({
                         ...group,
-                        autoOffAt: enabled ? Date.now() + 30 * 60_000 : undefined,
-                      }))
-                    }
+                        autoOffAt: enabled ? now + 30 * 60_000 : undefined,
+                      }));
+                    }}
                     onAdd={addAutoOff}
                     onClear={() =>
                       updateActiveGroup((group) => ({ ...group, autoOffAt: undefined }))
@@ -1019,9 +1045,10 @@ export function ModHeaderApp({ surface }: Props) {
                     <AutoOffEditor
                       value={activeGroup.autoOffAt}
                       now={clockNow}
-                      onChange={(autoOffAt) =>
-                        updateActiveGroup((group) => ({ ...group, autoOffAt }))
-                      }
+                      onChange={(autoOffAt) => {
+                        setClockNow(Date.now());
+                        updateActiveGroup((group) => ({ ...group, autoOffAt }));
+                      }}
                     />
                   </RuleSection>
                 ) : null}
@@ -1143,6 +1170,7 @@ export function ModHeaderApp({ surface }: Props) {
           mode={actionPickerMode}
           onModeChange={setActionPickerMode}
           onClose={closeActionPicker}
+          restoreFocusRef={actionPickerTriggerRef}
           onAddRequestHeader={addRequestHeader}
           onAddResponseHeader={addResponseHeader}
           onAddRedirect={addRedirect}
@@ -1178,7 +1206,7 @@ function ProfileRail({ groups, activeGroupId, onSelect, onAdd, onMove }: Profile
     <aside className="profile-rail flex w-14 shrink-0 flex-col border-r border-border bg-secondary max-[480px]:w-12">
       <Button
         aria-label="Add profile"
-        className="motion-icon-button h-11 w-full rounded-none border-b border-border text-header-blue"
+        className="motion-icon-button h-11 w-full shrink-0 rounded-none border-b border-border text-header-blue"
         size="icon"
         type="button"
         variant="ghost"
@@ -1186,32 +1214,45 @@ function ProfileRail({ groups, activeGroupId, onSelect, onAdd, onMove }: Profile
       >
         <Plus aria-hidden="true" className="size-5" />
       </Button>
-      <div className="flex flex-col gap-1 p-1.5">
-        {groups.map((group, index) => (
-          <Button
-            key={group.id}
-            className={cn(
-              'profile-card motion-icon-button relative h-10 flex-col gap-0.5 rounded-md border p-0 text-xs',
-              group.id === activeGroupId
-                ? 'profile-card-active border-primary bg-primary text-primary-foreground'
-                : 'border-border bg-background text-muted-foreground hover:bg-accent hover:text-accent-foreground',
-            )}
-            variant="ghost"
-            type="button"
-            title={group.name}
-            aria-label={`${group.name}, ${group.enabled ? 'enabled' : 'disabled'}`}
-            draggable
-            onDragStart={(event) => event.dataTransfer.setData('text/plain', group.id)}
-            onDragOver={(event) => event.preventDefault()}
-            onDrop={(event) => onMove(event.dataTransfer.getData('text/plain'), group.id)}
-            onClick={() => onSelect(group.id)}
-          >
-            <span className="text-lg font-semibold leading-none">{index + 1}</span>
-            <span className="max-w-[50px] truncate text-[10px] leading-none">
-              {group.enabled ? 'on' : 'off'}
-            </span>
-          </Button>
-        ))}
+      <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden p-1.5">
+        <div className="flex flex-col gap-1">
+          {groups.map((group, index) => (
+            <Button
+              key={group.id}
+              className={cn(
+                'profile-card motion-icon-button relative h-10 flex-col gap-0.5 rounded-md border p-0 text-xs',
+                group.id === activeGroupId
+                  ? 'profile-card-active border-primary bg-primary text-primary-foreground'
+                  : 'border-border bg-background text-muted-foreground hover:bg-accent hover:text-accent-foreground',
+              )}
+              variant="ghost"
+              type="button"
+              title={group.name}
+              aria-label={`${group.name}, ${group.enabled ? 'enabled' : 'disabled'}, profile ${index + 1} of ${groups.length}`}
+              aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
+              draggable
+              onDragStart={(event) => event.dataTransfer.setData('text/plain', group.id)}
+              onDragOver={(event) => event.preventDefault()}
+              onDrop={(event) => onMove(event.dataTransfer.getData('text/plain'), group.id)}
+              onKeyDown={(event) => {
+                if (!event.altKey) return;
+                if (event.key === 'ArrowUp' && index > 0) {
+                  event.preventDefault();
+                  onMove(group.id, groups[index - 1].id);
+                } else if (event.key === 'ArrowDown' && index < groups.length - 1) {
+                  event.preventDefault();
+                  onMove(group.id, groups[index + 1].id);
+                }
+              }}
+              onClick={() => onSelect(group.id)}
+            >
+              <span className="text-lg font-semibold leading-none">{index + 1}</span>
+              <span className="max-w-[50px] truncate text-[10px] leading-none">
+                {group.enabled ? 'on' : 'off'}
+              </span>
+            </Button>
+          ))}
+        </div>
       </div>
     </aside>
   );
@@ -1228,6 +1269,7 @@ type HeaderBarProps = {
   onChangeName: (name: string) => void;
   onToggle: (enabled: boolean) => void;
   onOpenActionPicker: () => void;
+  actionPickerTriggerRef: React.RefObject<HTMLButtonElement | null>;
   onDuplicate: () => void;
   onRemove: () => void;
   onUndo: () => void;
@@ -1245,6 +1287,7 @@ function HeaderBar({
   onChangeName,
   onToggle,
   onOpenActionPicker,
+  actionPickerTriggerRef,
   onDuplicate,
   onRemove,
   onUndo,
@@ -1297,6 +1340,7 @@ function HeaderBar({
           <Undo2 aria-hidden="true" data-icon="inline-start" />
         </Button>
         <Button
+          ref={actionPickerTriggerRef}
           data-testid="open-action-picker"
           aria-label="Add configuration"
           size="icon"
@@ -1418,6 +1462,7 @@ type ActionPickerProps = {
   mode: 'mods' | 'filters';
   onModeChange: (mode: 'mods' | 'filters') => void;
   onClose: () => void;
+  restoreFocusRef: React.RefObject<HTMLElement | null>;
   onAddRequestHeader: () => void;
   onAddResponseHeader: () => void;
   onAddRedirect: () => void;
@@ -1440,6 +1485,7 @@ function ActionPicker({
   mode,
   onModeChange,
   onClose,
+  restoreFocusRef,
   onAddRequestHeader,
   onAddResponseHeader,
   onAddRedirect,
@@ -1457,14 +1503,55 @@ function ActionPicker({
   onAddMethods,
   onAddAutoOff,
 }: ActionPickerProps) {
+  const dialogRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const dialog = dialogRef.current;
+    dialog?.querySelector<HTMLElement>('button:not(:disabled)')?.focus();
+
+    return () => restoreFocusRef.current?.focus();
+  }, [restoreFocusRef]);
+
+  function handleDialogKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      onClose();
+      return;
+    }
+
+    if (event.key !== 'Tab') return;
+
+    const focusable = Array.from(
+      event.currentTarget.querySelectorAll<HTMLElement>(
+        'button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])',
+      ),
+    );
+    const first = focusable[0];
+    const last = focusable.at(-1);
+    if (!first || !last) return;
+
+    if (event.shiftKey && document.activeElement === first) {
+      event.preventDefault();
+      last.focus();
+    } else if (!event.shiftKey && document.activeElement === last) {
+      event.preventDefault();
+      first.focus();
+    }
+  }
+
   return (
     <motion.div
+      ref={dialogRef}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Add configuration"
       initial={{ opacity: 0, scale: 0.985, y: 6 }}
       animate={{ opacity: 1, scale: 1, y: 0 }}
       exit={{ opacity: 0, scale: 0.985, y: 4 }}
       transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
       className="motion-picker absolute inset-0 z-10 flex bg-background/95 backdrop-blur-sm"
       data-testid="action-picker"
+      onKeyDown={handleDialogKeyDown}
     >
       <div className="flex min-w-0 flex-1 flex-col">
         <div className="grid h-12 shrink-0 grid-cols-2 border-b border-border">
@@ -1778,8 +1865,9 @@ function HeaderTable({ addLabel, headers, scope, issueById, onChange }: HeaderTa
             <Trash2 aria-hidden="true" data-icon="inline-start" />
           </Button>
           {header.operation !== 'remove' ? (
-            <label className="col-start-4 flex items-center gap-1 py-0.5 text-[10px] text-muted-foreground max-[420px]:col-start-2">
+            <label className="col-start-2 col-span-3 flex items-center gap-1 py-0.5 text-[10px] text-muted-foreground max-[420px]:col-span-1">
               <Checkbox
+                insideLabel
                 aria-label="Allow intentionally empty header value"
                 checked={header.allowEmptyValue === true}
                 onChange={(event) =>
@@ -2398,6 +2486,7 @@ function MethodGrid({
           className="motion-row flex items-center gap-1.5 border border-border bg-secondary/60 px-2 py-1 text-[11px]"
         >
           <Checkbox
+            insideLabel
             checked={selected.has(method)}
             onChange={(event) => {
               const next = new Set(selected);
@@ -2463,6 +2552,7 @@ function ResourceTypeGrid({ resourceTypes, onChange }: ResourceTypeGridProps) {
           className="motion-row flex min-h-8 items-center gap-2 border border-border bg-secondary/70 px-2 py-1.5"
         >
           <Checkbox
+            insideLabel
             aria-label={`Enable ${resourceTypeLabel(resourceType)} resource type`}
             checked={selected.has(resourceType)}
             onChange={(event) =>
@@ -2531,6 +2621,7 @@ function ApplyNotice({
         <label className="ml-auto flex items-center gap-2 text-xs text-muted-foreground">
           Browser sync
           <Switch
+            insideLabel
             aria-label="Sync profiles between browsers"
             checked={syncEnabled}
             onChange={(event) => onSyncChange(event.target.checked)}
@@ -2558,7 +2649,9 @@ function ApplyNotice({
         </Button>
       </div>
       {transferMessage ? (
-        <Badge className="w-fit bg-muted text-muted-foreground">{transferMessage}</Badge>
+        <Badge role="status" aria-live="polite" className="w-fit bg-muted text-muted-foreground">
+          {transferMessage}
+        </Badge>
       ) : null}
       {transferMode !== 'idle' ? (
         <div className="flex flex-col gap-2 border-t border-border pt-3">
@@ -2594,7 +2687,7 @@ function ApplyNotice({
                     }}
                   />
                   <span className="inline-flex h-8 cursor-pointer items-center gap-1.5 border border-input px-2 text-xs">
-                    <Upload className="size-3.5" />
+                    <Upload aria-hidden="true" className="size-3.5" />
                     File
                   </span>
                 </label>
@@ -2647,7 +2740,7 @@ function ApplyNotice({
           <textarea
             data-testid="local-json"
             aria-label={transferMode === 'export' ? 'Local export JSON' : 'Local import JSON'}
-            className="h-36 w-full resize-y border border-input bg-background px-2 py-1.5 font-mono text-xs leading-5 outline-none transition-colors focus:border-ring"
+            className="h-36 w-full resize-y border border-input bg-background px-2 py-1.5 font-mono text-xs leading-5 outline-none transition-colors focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/60"
             readOnly={transferMode !== 'import'}
             spellCheck={false}
             value={transferText}

@@ -276,7 +276,6 @@ function buildFilterTargets(filters: UrlFilter[]): CompiledFilterTarget[] {
 
 function isUsableRedirect(redirect: UrlRedirect): boolean {
   if (!redirect.enabled || !isAbsoluteHttpTarget(redirect.targetUrl)) return false;
-  if (redirect.sourcePattern !== undefined && !redirect.sourcePattern.trim()) return false;
   return true;
 }
 
