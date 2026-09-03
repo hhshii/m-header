@@ -12,18 +12,19 @@
 
 ## 技术结构
 
-这是一个 React + TypeScript + Vite Plus 项目，构建后是一个 Manifest V3 扩展：
+这是一个 Svelte 5 + TypeScript + Vite Plus 项目，构建后是一个 Manifest V3 扩展：
 
-| 位置                                         | 职责                                                            |
-| -------------------------------------------- | --------------------------------------------------------------- |
-| `src/popup.tsx`                              | 扩展图标点击后显示的 Popup 入口                                 |
-| `src/options.tsx`                            | 完整配置页入口                                                  |
-| `src/components/mod-header/ModHeaderApp.tsx` | 两个界面共用的编辑器与交互逻辑                                  |
-| `src/background.ts`                          | Service Worker：校验配置、同步 DNR 规则、处理自动关闭和存储变更 |
-| `src/lib/dnr.ts`                             | 将 Profile 编译为 Chrome DNR 规则                               |
-| `src/lib/storage.ts`                         | `chrome.storage` 持久化、草稿和跨端同步                         |
-| `public/manifest.json`                       | 扩展权限、Popup、Options 和 Service Worker 声明                 |
-| `dist/`                                      | 构建产物；Chrome 加载的目录，不提交到 Git                       |
+| 位置                                                 | 职责                                                            |
+| ---------------------------------------------------- | --------------------------------------------------------------- |
+| `src/popup.ts`                                       | 扩展图标点击后显示的 Popup 入口                                 |
+| `src/options.ts`                                     | 完整配置页入口                                                  |
+| `src/components/mod-header/ModHeaderApp.svelte`      | 两个界面共用的编辑器与交互逻辑                                  |
+| `src/components/mod-header/editor-session.svelte.ts` | 编辑状态、历史记录、保存与跨页面同步                            |
+| `src/background.ts`                                  | Service Worker：校验配置、同步 DNR 规则、处理自动关闭和存储变更 |
+| `src/lib/dnr.ts`                                     | 将 Profile 编译为 Chrome DNR 规则                               |
+| `src/lib/storage.ts`                                 | `chrome.storage` 持久化、草稿和跨端同步                         |
+| `public/manifest.json`                               | 扩展权限、Popup、Options 和 Service Worker 声明                 |
+| `dist/`                                              | 构建产物；Chrome 加载的目录，不提交到 Git                       |
 
 扩展的页面不能直接拦截或修改请求。配置保存后，后台 Service Worker 会将启用的 Profile 编译为 DNR dynamic/session rules，再由 Chrome 对匹配请求执行修改。
 
@@ -43,7 +44,7 @@ bun install --frozen-lockfile
 ## 常用命令
 
 ```bash
-# 启动普通 Vite 开发服务器，用于快速预览 React UI
+# 启动普通 Vite 开发服务器，用于快速预览 Svelte UI
 bun run dev
 
 # 持续构建扩展到 dist/，用于浏览器联调

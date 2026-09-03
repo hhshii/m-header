@@ -2,3 +2,4 @@
 node_modules/
 dist/
 .chrome-profile/
+.svelte-check/
