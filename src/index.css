@@ -208,6 +208,7 @@ textarea:disabled {
   height: auto;
   min-height: 0;
   max-height: var(--popup-height);
+  interpolate-size: allow-keywords;
 }
 
 .popup-surface .app-frame {
@@ -217,6 +218,17 @@ textarea:disabled {
   border: 0;
   border-radius: 0;
   box-shadow: none;
+  transition: height 180ms var(--ease-out);
+}
+
+.popup-surface .quick-bar {
+  background: hsl(var(--surface-section));
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+.popup-surface .empty-state {
+  margin-block: 28px;
 }
 
 html.popup-page,
@@ -620,6 +632,12 @@ body.options-body {
   flex: none;
   border-radius: 999px;
   background: hsl(var(--success));
+}
+
+.command-bar > .badge {
+  width: 76px;
+  flex: none;
+  justify-content: center;
 }
 
 .save-dot.pending {
