@@ -1,6 +1,9 @@
 import { mount } from 'svelte';
 import ModHeaderApp from '@/components/mod-header/ModHeaderApp.svelte';
+import { applyThemePreference, getCachedThemePreference } from '@/lib/theme';
 import './index.css';
+
+applyThemePreference(getCachedThemePreference());
 
 const target = document.getElementById('root');
 
