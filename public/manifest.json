@@ -1,6 +1,7 @@
 {
   "manifest_version": 3,
-  "name": "M Header",
+  "name": "GHC — Global Header Control",
+  "short_name": "GHC",
   "description": "Modify headers, cookies, redirects, and request filters in reusable profiles.",
   "version": "0.2.0",
   "permissions": ["activeTab", "alarms", "declarativeNetRequest", "storage", "tabs"],
@@ -10,7 +11,7 @@
     "type": "module"
   },
   "action": {
-    "default_title": "M Header",
+    "default_title": "GHC — Global Header Control",
     "default_popup": "popup.html"
   },
   "options_page": "options.html",

@@ -1,6 +1,6 @@
-# M Header
+# GHC — Global Header Control
 
-`M Header` 是一个基于 Chrome Manifest V3 的请求调试扩展。它把常用的请求改写规则组织为可开关的 Profile，并通过 Chrome 的 Declarative Net Request（DNR）能力在浏览器侧应用规则。
+`GHC`（Global Header Control）是一个基于 Chrome Manifest V3 的请求调试扩展。它把常用的请求改写规则组织为可开关的 Profile，并通过 Chrome 的 Declarative Net Request（DNR）能力在浏览器侧应用规则。
 
 目前支持：
 
@@ -81,7 +81,7 @@ bun run test
 2. 在 Chrome 地址栏打开 `chrome://extensions`。
 3. 开启右上角的“开发者模式”。
 4. 点击“加载已解压的扩展程序”，选择本项目的 `dist/` 目录。
-5. 将 `M Header` 固定到工具栏，打开任意网页后点击图标即可使用 Popup；点击扩展详情中的“扩展程序选项”可打开完整配置页。
+5. 将 `GHC` 固定到工具栏，打开任意网页后点击图标即可使用 Popup；点击扩展详情中的“扩展程序选项”可打开完整配置页。
 
 监听构建会刷新 `dist/` 文件，但 Chrome 不会自动重新执行新的 Service Worker 或页面代码。每次构建完成后，在 `chrome://extensions` 点击此扩展的刷新按钮，然后关闭并重新打开 Popup/Options 页面。
 
@@ -107,7 +107,7 @@ bun run debug:ext
 
 ### 调试后台 Service Worker
 
-1. 打开 `chrome://extensions`，找到 `M Header`。
+1. 打开 `chrome://extensions`，找到 `GHC — Global Header Control`。
 2. 在扩展卡片的“Service worker”一行点击 `检查`（英文界面为 `Inspect`）。
 3. 在弹出的 DevTools 中查看 Console、Sources 和 Network。
 

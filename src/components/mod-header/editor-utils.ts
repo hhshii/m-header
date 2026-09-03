@@ -70,6 +70,38 @@ export function duplicateGroup(group: HeaderGroup): HeaderGroup {
   };
 }
 
+export function enableOnlyGroup(state: HeaderState, groupId: string): HeaderState {
+  if (!state.groups.some((group) => group.id === groupId)) return state;
+
+  return {
+    ...state,
+    activeGroupId: groupId,
+    groups: state.groups.map((group) => ({ ...group, enabled: group.id === groupId })),
+  };
+}
+
+export function setAllGroupsEnabled(state: HeaderState, enabled: boolean): HeaderState {
+  return {
+    ...state,
+    groups: state.groups.map((group) => ({ ...group, enabled })),
+  };
+}
+
+export function removeGroup(state: HeaderState, groupId: string): HeaderState {
+  if (state.groups.length === 1) return state;
+
+  const removedIndex = state.groups.findIndex((group) => group.id === groupId);
+  if (removedIndex < 0) return state;
+
+  const groups = state.groups.filter((group) => group.id !== groupId);
+  const activeGroupId =
+    state.activeGroupId === groupId
+      ? groups[Math.min(removedIndex, groups.length - 1)].id
+      : state.activeGroupId;
+
+  return { ...state, groups, activeGroupId };
+}
+
 export function createHeader(name = '', operation: HeaderOperation = 'set'): RequestHeaderEntry {
   return { id: createId('header'), enabled: true, name, value: '', operation };
 }
@@ -175,7 +207,7 @@ export function downloadJson(text: string): void {
   const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
   const anchor = document.createElement('a');
   anchor.href = url;
-  anchor.download = `m-header-${new Date().toISOString().slice(0, 10)}.json`;
+  anchor.download = `ghc-${new Date().toISOString().slice(0, 10)}.json`;
   anchor.click();
   URL.revokeObjectURL(url);
 }
