@@ -1,23 +1,23 @@
 import tailwindcss from '@tailwindcss/vite';
-import react from '@vitejs/plugin-react';
+import { svelte } from '@sveltejs/vite-plugin-svelte';
 import { resolve } from 'node:path';
 import type { PluginOption } from '@voidzero-dev/vite-plus-core';
 import { defineConfig } from 'vite-plus';
 
 export default defineConfig({
-  plugins: [react(), tailwindcss()] as unknown as PluginOption[],
+  plugins: [svelte(), tailwindcss()] as unknown as PluginOption[],
   resolve: {
     alias: {
-      '@': resolve(__dirname, 'src'),
+      '@': resolve(import.meta.dirname, 'src'),
     },
   },
   build: {
     emptyOutDir: true,
     rollupOptions: {
       input: {
-        popup: resolve(__dirname, 'popup.html'),
-        options: resolve(__dirname, 'options.html'),
-        background: resolve(__dirname, 'src/background.ts'),
+        popup: resolve(import.meta.dirname, 'popup.html'),
+        options: resolve(import.meta.dirname, 'options.html'),
+        background: resolve(import.meta.dirname, 'src/background.ts'),
       },
       output: {
         entryFileNames: 'assets/[name].js',
