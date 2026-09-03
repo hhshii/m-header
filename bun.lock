@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "m-header",
+      "name": "global-header-control",
       "dependencies": {
         "clsx": "^2.1.1",
         "lucide-svelte": "^0.544.0",
