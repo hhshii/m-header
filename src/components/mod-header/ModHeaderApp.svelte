@@ -6,6 +6,7 @@
     Clock3,
     Cookie,
     Copy,
+    Crosshair,
     Check,
     ExternalLink,
     Filter,
@@ -53,8 +54,11 @@
     createHeader,
     createRedirect,
     duplicateGroup,
+    enableOnlyGroup,
     isNamedHeader,
     isResourceFilterVisible,
+    removeGroup,
+    setAllGroupsEnabled,
     sortBy,
     sortHeaders,
     sortResourceTypes,
@@ -78,6 +82,7 @@
 
   const group = $derived(session.activeGroup);
   const issues = $derived(session.issues);
+  const profilesEnabled = $derived(session.state.groups.some((item) => item.enabled));
   const hasRules = $derived(Boolean(
     group && (
       group.requestHeaders.length || group.responseHeaders.length || group.filters.length ||
@@ -289,10 +294,19 @@
     moreOpen = false;
     void animateProfileChange(() => session.commit((state) => ({ ...state, activeGroupId: copy.id, groups: [...state.groups, copy] })));
   }
-  function deleteProfile() {
+  function enableOnlyProfile(groupId: string) {
+    void animateProfileChange(() => session.commit((state) => enableOnlyGroup(state, groupId)));
+  }
+  function toggleAllProfiles(enabled: boolean) {
+    session.commit((state) => setAllGroupsEnabled(state, enabled));
+  }
+  function toggleProfile(groupId: string, enabled: boolean) {
+    session.updateGroup(groupId, (value) => ({ ...value, enabled }));
+  }
+  function deleteProfile(groupId = group.id) {
     if (session.state.groups.length === 1) return;
     moreOpen = false;
-    void animateProfileChange(() => session.commit((state) => { const groups = state.groups.filter((item) => item.id !== group.id); return { ...state, groups, activeGroupId: groups[0].id }; }));
+    void animateProfileChange(() => session.commit((state) => removeGroup(state, groupId)));
   }
   function statusLabel() { if (session.saveState === 'pending') return 'Editing'; if (session.saveState === 'saving') return 'Saving'; if (session.saveState === 'error') return 'Save failed'; return `${session.activeRules.length} rules`; }
   function countIssuesFor(items: Array<{ id: string }>) { return items.filter((item) => issues.has(item.id)).length; }
@@ -301,13 +315,24 @@
 <main class:options-surface={surface === 'options'} class:popup-surface={surface === 'popup'} class="app-shell">
   <div class="app-frame" bind:this={appFrame} aria-hidden={session.actionPickerMode ? 'true' : undefined} inert={!session.loaded || session.actionPickerMode ? true : undefined}>
     <aside class="profile-rail" aria-label="Profiles">
-      <div class="brand-mark"><span>M</span><strong>M Header</strong></div>
+      <div class="brand-mark"><img src="/icon.svg" alt="" /><strong>GHC</strong></div>
+      <label class="profile-master-switch" title={profilesEnabled ? 'Disable all profiles' : 'Enable all profiles'}>
+        <span>Profiles</span>
+        <Switch insideLabel ariaLabel={profilesEnabled ? 'Disable all profiles' : 'Enable all profiles'} checked={profilesEnabled} onchange={toggleAllProfiles} />
+      </label>
       <Button kind="ghost" icon ariaLabel="Add profile" onclick={addProfile}><Plus size={18} /></Button>
-      <div class="profile-list">
+      <div class="profile-list" role="list">
         {#each session.state.groups as item, index (item.id)}
-          <button class="profile-card" class:active={item.id === session.state.activeGroupId} draggable="true" aria-label={`${item.name}, ${item.enabled ? 'enabled' : 'disabled'}, profile ${index + 1} of ${session.state.groups.length}`} aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" title={item.name} ondragstart={(event) => event.dataTransfer?.setData('text/plain', item.id)} ondragover={(event) => event.preventDefault()} ondrop={(event) => session.moveGroup(event.dataTransfer?.getData('text/plain') || '', item.id)} onkeydown={(event) => { if (!event.altKey) return; if (event.key === 'ArrowUp' && index > 0) session.moveGroup(item.id, session.state.groups[index - 1].id); if (event.key === 'ArrowDown' && index < session.state.groups.length - 1) session.moveGroup(item.id, session.state.groups[index + 1].id); }} onclick={() => selectProfile(item.id)}>
-            <span class="profile-number">{index + 1}</span><span class="profile-copy"><strong>{item.name}</strong><small><i class:enabled={item.enabled}></i>{item.enabled ? 'Enabled' : 'Paused'}</small></span>
-          </button>
+          <div class="profile-card" class:active={item.id === session.state.activeGroupId} data-enabled={item.enabled} role="listitem" ondragover={(event) => event.preventDefault()} ondrop={(event) => session.moveGroup(event.dataTransfer?.getData('text/plain') || '', item.id)}>
+            <button class="profile-select" draggable="true" aria-current={item.id === session.state.activeGroupId ? 'true' : undefined} aria-label={`${item.name}, ${item.enabled ? 'enabled' : 'disabled'}, profile ${index + 1} of ${session.state.groups.length}`} aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" title={`Open ${item.name}`} ondragstart={(event) => event.dataTransfer?.setData('text/plain', item.id)} onkeydown={(event) => { if (!event.altKey) return; if (event.key === 'ArrowUp' && index > 0) session.moveGroup(item.id, session.state.groups[index - 1].id); if (event.key === 'ArrowDown' && index < session.state.groups.length - 1) session.moveGroup(item.id, session.state.groups[index + 1].id); }} onclick={() => selectProfile(item.id)}>
+              <span class="profile-number">{index + 1}</span><span class="profile-copy"><strong>{item.name}</strong><small><i class:enabled={item.enabled}></i>{item.enabled ? 'Enabled' : 'Paused'}</small></span>
+            </button>
+            <div class="profile-actions" aria-label={`${item.name} quick actions`}>
+              <button class="profile-action" aria-label={`Enable only ${item.name}`} title="Enable only this profile" onclick={() => enableOnlyProfile(item.id)}><Crosshair size={14} /></button>
+              <Switch class="profile-switch" ariaLabel={`${item.enabled ? 'Disable' : 'Enable'} ${item.name}`} checked={item.enabled} title={`${item.enabled ? 'Disable' : 'Enable'} profile`} onchange={(enabled) => toggleProfile(item.id, enabled)} />
+              <button class="profile-action profile-delete" disabled={session.state.groups.length === 1} aria-label={`Delete ${item.name}`} title={session.state.groups.length === 1 ? 'At least one profile is required' : 'Delete profile'} onclick={() => deleteProfile(item.id)}><Trash2 size={14} /></button>
+            </div>
+          </div>
         {/each}
       </div>
     </aside>
@@ -320,7 +345,7 @@
         <Switch ariaLabel="Enable profile" checked={group?.enabled || false} onchange={(enabled) => session.updateActive((value) => ({ ...value, enabled }))} />
         <div class="history-actions"><Button kind="ghost" icon ariaLabel="Undo" disabled={!session.history.past.length} onclick={() => session.undo()}><Undo2 size={16} /></Button><Button kind="ghost" icon ariaLabel="Redo" disabled={!session.history.future.length} onclick={() => session.redo()}><Redo2 size={16} /></Button></div>
         <Button kind="primary" icon ariaLabel="Add configuration" dataTestid="open-action-picker" onclick={() => openPicker('mods')}><Plus size={17} /></Button>
-        <div class="more-menu" bind:this={moreMenu}><Button kind="ghost" icon ariaLabel="Profile actions" aria-haspopup="menu" aria-expanded={moreOpen} onclick={toggleMore}><MoreHorizontal size={18} /></Button>{#if moreOpen}<div class="menu-popover" role="menu"><button role="menuitem" onclick={duplicateProfile}><Copy size={14} />Duplicate profile</button><button role="menuitem" class="danger" disabled={session.state.groups.length === 1} onclick={deleteProfile}><Trash2 size={14} />Delete profile</button><div class="menu-separator"></div><span class="menu-label">Theme</span><button role="menuitemradio" aria-checked={themePreference === 'light'} onclick={() => void setThemePreference('light')}><Sun size={14} />Light{#if themePreference === 'light'}<Check class="menu-check" size={14} />{/if}</button><button role="menuitemradio" aria-checked={themePreference === 'dark'} onclick={() => void setThemePreference('dark')}><Moon size={14} />Dark{#if themePreference === 'dark'}<Check class="menu-check" size={14} />{/if}</button><button role="menuitemradio" aria-checked={themePreference === 'system'} onclick={() => void setThemePreference('system')}><Monitor size={14} />System{#if themePreference === 'system'}<Check class="menu-check" size={14} />{/if}</button></div>{/if}</div>
+        <div class="more-menu" bind:this={moreMenu}><Button kind="ghost" icon ariaLabel="Profile actions" aria-haspopup="menu" aria-expanded={moreOpen} onclick={toggleMore}><MoreHorizontal size={18} /></Button>{#if moreOpen}<div class="menu-popover" role="menu"><button role="menuitem" onclick={duplicateProfile}><Copy size={14} />Duplicate profile</button><button role="menuitem" class="danger" disabled={session.state.groups.length === 1} onclick={() => deleteProfile()}><Trash2 size={14} />Delete profile</button><div class="menu-separator"></div><span class="menu-label">Theme</span><button role="menuitemradio" aria-checked={themePreference === 'light'} onclick={() => void setThemePreference('light')}><Sun size={14} />Light{#if themePreference === 'light'}<Check class="menu-check" size={14} />{/if}</button><button role="menuitemradio" aria-checked={themePreference === 'dark'} onclick={() => void setThemePreference('dark')}><Moon size={14} />Dark{#if themePreference === 'dark'}<Check class="menu-check" size={14} />{/if}</button><button role="menuitemradio" aria-checked={themePreference === 'system'} onclick={() => void setThemePreference('system')}><Monitor size={14} />System{#if themePreference === 'system'}<Check class="menu-check" size={14} />{/if}</button></div>{/if}</div>
       </header>
 
       {#if session.actionError || (session.saveState === 'error' && session.saveError)}

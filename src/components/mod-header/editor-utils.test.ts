@@ -4,8 +4,11 @@ import type { HeaderGroup } from '@/lib/types';
 import {
   createGroup,
   duplicateGroup,
+  enableOnlyGroup,
   isResourceFilterVisible,
   isStateReadyToApply,
+  removeGroup,
+  setAllGroupsEnabled,
   sortHeaders,
 } from './editor-utils';
 
@@ -36,6 +39,63 @@ describe('Svelte editor utilities', () => {
     expect(copy.requestHeaders[0].id).not.toBe(source.requestHeaders[0].id);
     expect(copy.filters[0].id).not.toBe(source.filters[0].id);
     expect(copy.requestHeaders[0].name).toBe('X-Test');
+  });
+
+  it('enables only the requested profile and selects it', () => {
+    const first = { ...createGroup(1), id: 'first', enabled: true };
+    const second = { ...createGroup(2), id: 'second', enabled: false };
+    const third = { ...createGroup(3), id: 'third', enabled: true };
+
+    const state = enableOnlyGroup(
+      { activeGroupId: first.id, groups: [first, second, third] },
+      second.id,
+    );
+
+    expect(state.activeGroupId).toBe(second.id);
+    expect(state.groups.map((group) => group.enabled)).toEqual([false, true, false]);
+  });
+
+  it('enables or disables all profiles without changing the selection', () => {
+    const first = { ...createGroup(1), id: 'first', enabled: true };
+    const second = { ...createGroup(2), id: 'second', enabled: false };
+    const source = { activeGroupId: second.id, groups: [first, second] };
+
+    const disabled = setAllGroupsEnabled(source, false);
+    const enabled = setAllGroupsEnabled(disabled, true);
+
+    expect(disabled.activeGroupId).toBe(second.id);
+    expect(disabled.groups.map((group) => group.enabled)).toEqual([false, false]);
+    expect(enabled.groups.map((group) => group.enabled)).toEqual([true, true]);
+  });
+
+  it('removes a profile without changing an unrelated selection', () => {
+    const first = { ...createGroup(1), id: 'first' };
+    const second = { ...createGroup(2), id: 'second' };
+    const third = { ...createGroup(3), id: 'third' };
+
+    const state = removeGroup(
+      { activeGroupId: first.id, groups: [first, second, third] },
+      second.id,
+    );
+
+    expect(state.activeGroupId).toBe(first.id);
+    expect(state.groups.map((group) => group.id)).toEqual(['first', 'third']);
+  });
+
+  it('selects the nearest remaining profile after deleting the active one', () => {
+    const first = { ...createGroup(1), id: 'first' };
+    const second = { ...createGroup(2), id: 'second' };
+    const third = { ...createGroup(3), id: 'third' };
+
+    const state = removeGroup(
+      { activeGroupId: second.id, groups: [first, second, third] },
+      second.id,
+    );
+
+    expect(state.activeGroupId).toBe(third.id);
+    expect(removeGroup({ activeGroupId: first.id, groups: [first] }, first.id).groups).toHaveLength(
+      1,
+    );
   });
 
   it('recognizes default resource visibility and sorts header names naturally', () => {

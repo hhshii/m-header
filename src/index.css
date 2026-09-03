@@ -78,7 +78,7 @@
   --space-5: 20px;
   --control-height: 32px;
   --row-min-height: 40px;
-  --rail-width: 56px;
+  --rail-width: 104px;
   --radius-control: 6px;
   --radius-panel: 10px;
   --focus-ring: 0 0 0 2px hsl(var(--focus-cyan) / 0.72);
@@ -365,14 +365,32 @@ body.options-body {
   padding: 6px;
 }
 
+.profile-master-switch {
+  display: flex;
+  min-height: 40px;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  border-bottom: 1px solid hsl(var(--border-default) / 0.72);
+}
+
+.profile-master-switch > span:first-child {
+  display: none;
+  min-width: 0;
+  overflow: hidden;
+  color: hsl(var(--text-secondary));
+  font-size: 11px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .profile-card {
   position: relative;
   display: grid;
   width: 100%;
   min-width: 0;
-  min-height: 40px;
-  place-items: center;
-  gap: 1px;
+  min-height: 68px;
   overflow: hidden;
   border: 1px solid hsl(var(--border-subtle));
   border-radius: var(--radius-control);
@@ -384,6 +402,50 @@ body.options-body {
     box-shadow 160ms ease,
     color 140ms ease,
     transform 140ms var(--ease-out);
+}
+
+.profile-select {
+  display: grid;
+  width: 100%;
+  min-width: 0;
+  min-height: 38px;
+  grid-template-columns: minmax(0, 1fr);
+  place-items: center;
+  gap: 6px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+}
+
+.profile-actions {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: 24px 36px 24px;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  min-height: 28px;
+  border-top: 1px solid hsl(var(--border-subtle));
+}
+
+.profile-action {
+  display: grid;
+  width: 24px;
+  height: 24px;
+  place-items: center;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: hsl(var(--text-tertiary));
+}
+
+.profile-action:disabled {
+  cursor: not-allowed;
+  opacity: 0.35;
+}
+
+.profile-switch {
+  transform: scale(0.78);
 }
 
 .profile-card[aria-current='true'],
@@ -399,6 +461,10 @@ body.options-body {
     0 6px 18px hsl(var(--accent-blue) / 0.1);
 }
 
+.profile-card.active .profile-select {
+  color: hsl(var(--text-primary));
+}
+
 .brand-mark {
   display: flex;
   height: 48px;
@@ -410,17 +476,11 @@ body.options-body {
   border-bottom: 1px solid hsl(var(--border-default) / 0.72);
 }
 
-.brand-mark > span {
-  display: grid;
+.brand-mark > img {
   width: 34px;
   height: 34px;
   flex: none;
-  place-items: center;
-  border: 1px solid hsl(var(--accent-blue) / 0.55);
-  border-radius: 7px;
-  background: hsl(var(--accent-blue) / 0.1);
-  color: hsl(var(--accent-blue));
-  font-weight: 800;
+  image-rendering: pixelated;
 }
 
 .brand-mark > strong {
@@ -1226,7 +1286,8 @@ textarea.field-control {
 
 .icon-button:focus-visible,
 .primary-button:focus-visible,
-.profile-card:focus-visible,
+.profile-select:focus-visible,
+.profile-action:focus-visible,
 .action-item:focus-visible,
 .quick-bar input:focus-visible + span {
   border-color: hsl(var(--focus-cyan));
@@ -1236,7 +1297,8 @@ textarea.field-control {
 
 .icon-button:active:not(:disabled),
 .primary-button:active:not(:disabled),
-.profile-card:active:not(:disabled) {
+.profile-select:active:not(:disabled),
+.profile-action:active:not(:disabled) {
   transform: scale(0.97);
 }
 
@@ -1839,15 +1901,25 @@ input[type='radio']:focus-visible {
 }
 
 @media (hover: hover) and (pointer: fine) {
-  .profile-card:hover:not(:disabled),
+  .profile-select:hover,
   .rule-row:hover,
   .motion-row:hover {
     background: hsl(var(--surface-hover) / 0.66);
   }
 
-  .profile-card:hover:not(:disabled),
+  .profile-card:hover,
   .rule-row:hover {
     box-shadow: inset 2px 0 0 hsl(var(--accent-blue) / 0.64);
+  }
+
+  .profile-action:hover:not(:disabled) {
+    background: hsl(var(--surface-hover));
+    color: hsl(var(--text-primary));
+  }
+
+  .profile-delete:hover:not(:disabled) {
+    background: hsl(var(--danger) / 0.1);
+    color: hsl(var(--danger));
   }
 
   .icon-button:hover:not(:disabled) {
@@ -1890,15 +1962,38 @@ input[type='radio']:focus-visible {
 /* Options has room for a readable profile navigation rather than an icon-only rail. */
 @container shell (min-width: 900px) {
   .profile-rail {
-    width: 196px;
-    min-width: 196px;
+    width: 224px;
+    min-width: 224px;
   }
 
   .profile-card {
-    grid-template-columns: 28px minmax(0, 1fr) auto;
-    justify-content: stretch;
-    padding: 0 9px;
+    min-height: 44px;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: stretch;
     text-align: left;
+  }
+
+  .profile-select {
+    grid-template-columns: 28px minmax(0, 1fr);
+    justify-content: stretch;
+    padding-left: 9px;
+    text-align: left;
+  }
+
+  .profile-actions {
+    border-top: 0;
+    border-left: 1px solid hsl(var(--border-subtle));
+    padding-inline: 3px;
+  }
+
+  .profile-master-switch {
+    justify-content: space-between;
+    gap: 8px;
+    padding-inline: 12px;
+  }
+
+  .profile-master-switch > span:first-child {
+    display: block;
   }
 
   .profile-card .profile-name,
@@ -2217,8 +2312,8 @@ input[type='radio']:focus-visible {
   .options-surface .profile-rail {
     width: 100%;
     min-width: 0;
-    height: 48px;
-    min-height: 48px;
+    height: 72px;
+    min-height: 72px;
     flex-direction: row;
     border-right: 0;
     border-bottom: 1px solid hsl(var(--border-default));
@@ -2254,10 +2349,24 @@ input[type='radio']:focus-visible {
     border-right: 1px solid hsl(var(--border-default));
   }
 
+  .options-surface .profile-master-switch {
+    width: 52px;
+    min-width: 52px;
+    height: 100%;
+    min-height: 0;
+    padding: 0;
+    border-right: 1px solid hsl(var(--border-default));
+    border-bottom: 0;
+  }
+
+  .options-surface .profile-master-switch > span:first-child {
+    display: none;
+  }
+
   .options-surface .profile-card {
-    width: 44px;
-    min-width: 44px;
-    min-height: 38px;
+    width: 92px;
+    min-width: 92px;
+    min-height: 62px;
   }
 }
 
