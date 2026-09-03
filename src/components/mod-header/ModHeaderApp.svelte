@@ -6,6 +6,7 @@
     Clock3,
     Cookie,
     Copy,
+    Check,
     ExternalLink,
     Filter,
     Folder,
@@ -13,11 +14,13 @@
     ListPlus,
     Monitor,
     MoreHorizontal,
+    Moon,
     Plus,
     Redo2,
     RefreshCw,
     ScrollText,
     ShieldCheck,
+    Sun,
     Trash2,
     Undo2,
   } from 'lucide-svelte';
@@ -31,6 +34,14 @@
   import { createId } from '@/lib/ids';
   import { REQUEST_METHODS } from '@/lib/request-methods';
   import { DEFAULT_RESOURCE_TYPES, RESOURCE_TYPES } from '@/lib/resource-types';
+  import {
+    applyThemePreference,
+    getCachedThemePreference,
+    loadThemePreference,
+    persistThemePreference,
+    subscribeThemePreference,
+    type ThemePreference,
+  } from '@/lib/theme';
   import type { BrowserScopeType, DomainFilter, HeaderGroup } from '@/lib/types';
   import ActionPicker from './ActionPicker.svelte';
   import { EditorSession } from './editor-session.svelte';
@@ -62,6 +73,8 @@
   let workspaceScroll = $state<HTMLDivElement>();
   let heightAnimationFrame: number | undefined;
   let heightAnimationGeneration = 0;
+  let themePreference = $state<ThemePreference>(getCachedThemePreference());
+  let themeSelectionChanged = false;
 
   const group = $derived(session.activeGroup);
   const issues = $derived(session.issues);
@@ -101,6 +114,23 @@
         moreMenu?.querySelector<HTMLButtonElement>('[aria-label="Profile actions"]')?.focus();
       }
     };
+    const systemTheme = window.matchMedia('(prefers-color-scheme: dark)');
+    const applyCurrentTheme = () => applyThemePreference(themePreference, systemTheme.matches);
+    const handleSystemThemeChange = () => {
+      if (themePreference === 'system') applyCurrentTheme();
+    };
+    const unsubscribeTheme = subscribeThemePreference((preference) => {
+      themePreference = preference;
+      applyCurrentTheme();
+    });
+    void loadThemePreference()
+      .then((preference) => {
+        if (themeSelectionChanged) return;
+        themePreference = preference;
+        applyCurrentTheme();
+      })
+      .catch(() => undefined);
+    systemTheme.addEventListener('change', handleSystemThemeChange);
     window.addEventListener('pagehide', flush);
     window.addEventListener('keydown', shortcuts);
     document.addEventListener('visibilitychange', visibility);
@@ -112,10 +142,24 @@
       document.removeEventListener('visibilitychange', visibility);
       document.removeEventListener('pointerdown', dismissMenu);
       document.removeEventListener('keydown', dismissMenuWithKeyboard);
+      systemTheme.removeEventListener('change', handleSystemThemeChange);
+      unsubscribeTheme();
       if (heightAnimationFrame) cancelAnimationFrame(heightAnimationFrame);
       session.destroy();
     };
   });
+
+  async function setThemePreference(preference: ThemePreference) {
+    themeSelectionChanged = true;
+    themePreference = preference;
+    applyThemePreference(preference);
+    moreOpen = false;
+    try {
+      await persistThemePreference(preference);
+    } catch (error) {
+      session.actionError = `Theme preference could not be saved: ${error instanceof Error ? error.message : String(error)}`;
+    }
+  }
 
   async function animateProfileChange(change: () => void) {
     if (surface !== 'popup' || !appFrame || matchMedia('(prefers-reduced-motion: reduce)').matches) {
@@ -276,7 +320,7 @@
         <Switch ariaLabel="Enable profile" checked={group?.enabled || false} onchange={(enabled) => session.updateActive((value) => ({ ...value, enabled }))} />
         <div class="history-actions"><Button kind="ghost" icon ariaLabel="Undo" disabled={!session.history.past.length} onclick={() => session.undo()}><Undo2 size={16} /></Button><Button kind="ghost" icon ariaLabel="Redo" disabled={!session.history.future.length} onclick={() => session.redo()}><Redo2 size={16} /></Button></div>
         <Button kind="primary" icon ariaLabel="Add configuration" dataTestid="open-action-picker" onclick={() => openPicker('mods')}><Plus size={17} /></Button>
-        <div class="more-menu" bind:this={moreMenu}><Button kind="ghost" icon ariaLabel="Profile actions" aria-haspopup="menu" aria-expanded={moreOpen} onclick={toggleMore}><MoreHorizontal size={18} /></Button>{#if moreOpen}<div class="menu-popover" role="menu"><button role="menuitem" onclick={duplicateProfile}><Copy size={14} />Duplicate profile</button><button role="menuitem" class="danger" disabled={session.state.groups.length === 1} onclick={deleteProfile}><Trash2 size={14} />Delete profile</button></div>{/if}</div>
+        <div class="more-menu" bind:this={moreMenu}><Button kind="ghost" icon ariaLabel="Profile actions" aria-haspopup="menu" aria-expanded={moreOpen} onclick={toggleMore}><MoreHorizontal size={18} /></Button>{#if moreOpen}<div class="menu-popover" role="menu"><button role="menuitem" onclick={duplicateProfile}><Copy size={14} />Duplicate profile</button><button role="menuitem" class="danger" disabled={session.state.groups.length === 1} onclick={deleteProfile}><Trash2 size={14} />Delete profile</button><div class="menu-separator"></div><span class="menu-label">Theme</span><button role="menuitemradio" aria-checked={themePreference === 'light'} onclick={() => void setThemePreference('light')}><Sun size={14} />Light{#if themePreference === 'light'}<Check class="menu-check" size={14} />{/if}</button><button role="menuitemradio" aria-checked={themePreference === 'dark'} onclick={() => void setThemePreference('dark')}><Moon size={14} />Dark{#if themePreference === 'dark'}<Check class="menu-check" size={14} />{/if}</button><button role="menuitemradio" aria-checked={themePreference === 'system'} onclick={() => void setThemePreference('system')}><Monitor size={14} />System{#if themePreference === 'system'}<Check class="menu-check" size={14} />{/if}</button></div>{/if}</div>
       </header>
 
       {#if session.actionError || (session.saveState === 'error' && session.saveError)}
