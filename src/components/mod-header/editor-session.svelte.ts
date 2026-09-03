@@ -45,11 +45,22 @@ export class EditorSession {
   private timer?: number;
   private destroyed = false;
   private externalGeneration = 0;
+  private silentSelectionSave = false;
   private readonly saver = createDebouncedSaver<HeaderState>({
     delayMs: 450,
     onSchedule: (state) => persistHeaderDraft(state, { sourceId: this.sourceId }),
     save: (state) => this.saveAndReconcileExternalState(state),
     onStatus: (status, error) => {
+      if (this.silentSelectionSave) {
+        if (status === 'error') {
+          this.silentSelectionSave = false;
+          this.saveState = status;
+          this.saveError = error || '';
+        } else if (status === 'saved') {
+          this.silentSelectionSave = false;
+        }
+        return;
+      }
       if (status === 'saved' && !isStateReadyToApply(this.state)) {
         this.saveState = 'pending';
         this.saveError = '';
@@ -115,8 +126,11 @@ export class EditorSession {
   }
 
   selectGroup(groupId: string): void {
+    if (groupId === this.state.activeGroupId) return;
+    const saveSilently = this.saveState === 'idle' || this.saveState === 'saved';
+    this.silentSelectionSave = saveSilently;
     this.state = { ...this.state, activeGroupId: groupId };
-    this.schedule(this.state);
+    this.schedule(this.state, { silent: saveSilently });
     void this.refreshRules();
   }
 
@@ -227,20 +241,25 @@ export class EditorSession {
     );
   }
 
-  private schedule(next: HeaderState): void {
+  private schedule(next: HeaderState, options: { silent?: boolean } = {}): void {
     if (!this.loaded) return;
 
     if (!isStateReadyToApply(next)) {
       this.saver.cancelPending();
-      this.saveState = 'pending';
-      this.saveError = '';
+      if (!options.silent) {
+        this.silentSelectionSave = false;
+        this.saveState = 'pending';
+        this.saveError = '';
+      }
       void persistHeaderDraft(next, { sourceId: this.sourceId }).catch((error: unknown) => {
+        this.silentSelectionSave = false;
         this.saveState = 'error';
         this.saveError = `Draft could not be saved: ${error instanceof Error ? error.message : String(error)}`;
       });
       return;
     }
 
+    if (!options.silent) this.silentSelectionSave = false;
     this.saver.schedule(next);
   }
 

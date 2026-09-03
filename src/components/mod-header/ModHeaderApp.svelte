@@ -58,6 +58,10 @@
   let pickerTrigger = $state<HTMLElement | null>(null);
   let moreOpen = $state(false);
   let moreMenu = $state<HTMLDivElement>();
+  let appFrame = $state<HTMLDivElement>();
+  let workspaceScroll = $state<HTMLDivElement>();
+  let heightAnimationFrame: number | undefined;
+  let heightAnimationGeneration = 0;
 
   const group = $derived(session.activeGroup);
   const issues = $derived(session.issues);
@@ -108,9 +112,54 @@
       document.removeEventListener('visibilitychange', visibility);
       document.removeEventListener('pointerdown', dismissMenu);
       document.removeEventListener('keydown', dismissMenuWithKeyboard);
+      if (heightAnimationFrame) cancelAnimationFrame(heightAnimationFrame);
       session.destroy();
     };
   });
+
+  async function animateProfileChange(change: () => void) {
+    if (surface !== 'popup' || !appFrame || matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      change();
+      if (workspaceScroll) workspaceScroll.scrollTop = 0;
+      return;
+    }
+
+    const generation = ++heightAnimationGeneration;
+    if (heightAnimationFrame) cancelAnimationFrame(heightAnimationFrame);
+
+    const frame = appFrame;
+    const fromHeight = frame.getBoundingClientRect().height;
+    frame.style.transition = 'none';
+    frame.style.height = `${fromHeight}px`;
+    change();
+    await tick();
+    if (generation !== heightAnimationGeneration) return;
+    if (workspaceScroll) workspaceScroll.scrollTop = 0;
+
+    // Read the new natural height without letting the intermediate auto layout paint.
+    frame.style.height = 'auto';
+    const toHeight = frame.getBoundingClientRect().height;
+    frame.style.height = `${fromHeight}px`;
+    void frame.offsetHeight;
+
+    if (Math.abs(toHeight - fromHeight) < 1) {
+      frame.style.removeProperty('height');
+      frame.style.removeProperty('transition');
+      return;
+    }
+
+    heightAnimationFrame = requestAnimationFrame(() => {
+      if (generation !== heightAnimationGeneration) return;
+      frame.style.removeProperty('transition');
+      frame.style.height = 'auto';
+      heightAnimationFrame = undefined;
+    });
+  }
+
+  function selectProfile(groupId: string) {
+    if (groupId === session.state.activeGroupId) return;
+    void animateProfileChange(() => session.selectGroup(groupId));
+  }
 
   function update(next: HeaderGroup) { session.updateGroup(next.id, () => next); }
   function updateCurrentHost(groupId: string, filterId: string, pattern: string) {
@@ -187,21 +236,32 @@
     { title: 'Auto-off timer', description: 'Deactivate this profile after 30 minutes', icon: Clock3, run: addAutoOff },
   ]);
 
-  function addProfile() { const next = createGroup(session.state.groups.length + 1); session.commit((state) => ({ activeGroupId: next.id, groups: [...state.groups, next], syncEnabled: state.syncEnabled })); }
-  function duplicateProfile() { const copy = duplicateGroup(group); session.commit((state) => ({ ...state, activeGroupId: copy.id, groups: [...state.groups, copy] })); moreOpen = false; }
-  function deleteProfile() { if (session.state.groups.length === 1) return; session.commit((state) => { const groups = state.groups.filter((item) => item.id !== group.id); return { ...state, groups, activeGroupId: groups[0].id }; }); moreOpen = false; }
+  function addProfile() {
+    const next = createGroup(session.state.groups.length + 1);
+    void animateProfileChange(() => session.commit((state) => ({ activeGroupId: next.id, groups: [...state.groups, next], syncEnabled: state.syncEnabled })));
+  }
+  function duplicateProfile() {
+    const copy = duplicateGroup(group);
+    moreOpen = false;
+    void animateProfileChange(() => session.commit((state) => ({ ...state, activeGroupId: copy.id, groups: [...state.groups, copy] })));
+  }
+  function deleteProfile() {
+    if (session.state.groups.length === 1) return;
+    moreOpen = false;
+    void animateProfileChange(() => session.commit((state) => { const groups = state.groups.filter((item) => item.id !== group.id); return { ...state, groups, activeGroupId: groups[0].id }; }));
+  }
   function statusLabel() { if (session.saveState === 'pending') return 'Editing'; if (session.saveState === 'saving') return 'Saving'; if (session.saveState === 'error') return 'Save failed'; return `${session.activeRules.length} rules`; }
   function countIssuesFor(items: Array<{ id: string }>) { return items.filter((item) => issues.has(item.id)).length; }
 </script>
 
 <main class:options-surface={surface === 'options'} class:popup-surface={surface === 'popup'} class="app-shell">
-  <div class="app-frame" aria-hidden={session.actionPickerMode ? 'true' : undefined} inert={!session.loaded || session.actionPickerMode ? true : undefined}>
+  <div class="app-frame" bind:this={appFrame} aria-hidden={session.actionPickerMode ? 'true' : undefined} inert={!session.loaded || session.actionPickerMode ? true : undefined}>
     <aside class="profile-rail" aria-label="Profiles">
       <div class="brand-mark"><span>M</span><strong>M Header</strong></div>
       <Button kind="ghost" icon ariaLabel="Add profile" onclick={addProfile}><Plus size={18} /></Button>
       <div class="profile-list">
         {#each session.state.groups as item, index (item.id)}
-          <button class="profile-card" class:active={item.id === session.state.activeGroupId} draggable="true" aria-label={`${item.name}, ${item.enabled ? 'enabled' : 'disabled'}, profile ${index + 1} of ${session.state.groups.length}`} aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" title={item.name} ondragstart={(event) => event.dataTransfer?.setData('text/plain', item.id)} ondragover={(event) => event.preventDefault()} ondrop={(event) => session.moveGroup(event.dataTransfer?.getData('text/plain') || '', item.id)} onkeydown={(event) => { if (!event.altKey) return; if (event.key === 'ArrowUp' && index > 0) session.moveGroup(item.id, session.state.groups[index - 1].id); if (event.key === 'ArrowDown' && index < session.state.groups.length - 1) session.moveGroup(item.id, session.state.groups[index + 1].id); }} onclick={() => session.selectGroup(item.id)}>
+          <button class="profile-card" class:active={item.id === session.state.activeGroupId} draggable="true" aria-label={`${item.name}, ${item.enabled ? 'enabled' : 'disabled'}, profile ${index + 1} of ${session.state.groups.length}`} aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" title={item.name} ondragstart={(event) => event.dataTransfer?.setData('text/plain', item.id)} ondragover={(event) => event.preventDefault()} ondrop={(event) => session.moveGroup(event.dataTransfer?.getData('text/plain') || '', item.id)} onkeydown={(event) => { if (!event.altKey) return; if (event.key === 'ArrowUp' && index > 0) session.moveGroup(item.id, session.state.groups[index - 1].id); if (event.key === 'ArrowDown' && index < session.state.groups.length - 1) session.moveGroup(item.id, session.state.groups[index + 1].id); }} onclick={() => selectProfile(item.id)}>
             <span class="profile-number">{index + 1}</span><span class="profile-copy"><strong>{item.name}</strong><small><i class:enabled={item.enabled}></i>{item.enabled ? 'Enabled' : 'Paused'}</small></span>
           </button>
         {/each}
@@ -226,8 +286,7 @@
       {#if !session.loaded}
         <div class="loading-state" aria-busy="true"><span></span><span></span><span></span></div>
       {:else if group}
-        {#key group.id}
-          <div class="workspace-scroll">
+        <div class="workspace-scroll" bind:this={workspaceScroll}>
             <div class="workspace-intro"><div><small>ACTIVE PROFILE</small><strong>{group.name}</strong></div><p>Changes are validated, saved, and applied to Chrome automatically.</p></div>
             {#if !hasRules}
               <div class="empty-state"><div class="empty-icon"><Braces size={24} /></div><h2>No rules in this profile</h2><p>Add a modification, then narrow it with filters when you need precise control.</p><div><Button kind="primary" onclick={() => openPicker('mods')}><ListPlus size={15} />Add modification</Button><Button kind="secondary" onclick={() => openPicker('filters')}><Filter size={15} />Add filter</Button></div><small>Changes save automatically</small></div>
@@ -246,9 +305,8 @@
               {#if group.redirects.length}<RuleSection title="URL redirects" enabled={group.redirects.some((item) => item.enabled)} badge={group.filters.some((item) => item.enabled && item.pattern.trim()) || group.redirects.some((item) => item.sourcePattern?.trim()) ? `${countEnabledRedirectEntries(group.redirects)} active` : 'needs filter'} issues={countIssuesFor(group.redirects)} onToggle={(enabled) => session.updateActive((value) => ({ ...value, redirects: value.redirects.map((item) => ({ ...item, enabled })) }))} onAdd={addRedirect} onSort={() => session.updateActive((value) => ({ ...value, redirects: sortBy(value.redirects, (item) => item.targetUrl) }))} onClear={() => session.updateActive((value) => ({ ...value, redirects: [] }))}><RuleTables kind="redirects" {group} {issues} now={session.clockNow} onchange={update} /></RuleSection>{/if}
               {#if isResourceFilterVisible(group.resourceTypes)}<RuleSection title="Resource types" enabled={group.resourceTypes.length > 0} badge={group.resourceTypes.length === RESOURCE_TYPES.length ? 'all' : `${group.resourceTypes.length} active`} issues={issues.has(group.id) ? 1 : 0} onToggle={(enabled) => session.updateActive((value) => ({ ...value, resourceTypes: enabled ? [...DEFAULT_RESOURCE_TYPES] : [] }))} onAdd={addResources} onSort={() => session.updateActive((value) => ({ ...value, resourceTypes: sortResourceTypes(value.resourceTypes) }))} onClear={() => session.updateActive((value) => ({ ...value, resourceTypes: [...DEFAULT_RESOURCE_TYPES] }))}><RuleTables kind="resources" {group} {issues} now={session.clockNow} onchange={update} /></RuleSection>{/if}
             </div>
-          </div>
-          <WorkspaceFooter {session} onmod={() => openPicker('mods')} onfilter={() => openPicker('filters')} />
-        {/key}
+        </div>
+        <WorkspaceFooter {session} onmod={() => openPicker('mods')} onfilter={() => openPicker('filters')} />
       {/if}
     </section>
   </div>
