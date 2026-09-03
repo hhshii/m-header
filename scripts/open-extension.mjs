@@ -10,7 +10,7 @@ const manifestPath = resolve(distDir, 'manifest.json');
 const profileDir = resolve(root, '.chrome-profile');
 
 if (!existsSync(manifestPath)) {
-  console.error('dist/manifest.json was not found. Run `pnpm build` first.');
+  console.error('dist/manifest.json was not found. Run `bun run build` first.');
   process.exit(1);
 }
 

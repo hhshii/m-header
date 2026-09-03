@@ -7,31 +7,32 @@
     "dev": "vp dev",
     "dev:ext": "vp build --watch",
     "chrome:ext": "node scripts/open-extension.mjs",
-    "debug:ext": "pnpm build && pnpm chrome:ext",
+    "debug:ext": "bun run build && bun run chrome:ext",
     "build": "vp build",
-    "check": "vp check",
+    "check": "vp check && svelte-check --tsconfig ./tsconfig.json --tsgo",
     "test": "vp test --run"
   },
   "dependencies": {
-    "@radix-ui/react-slot": "^1.3.0",
-    "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
-    "lucide-react": "^1.25.0",
-    "motion": "^12.42.2",
-    "react": "^19.2.7",
-    "react-dom": "^19.2.7",
+    "lucide-svelte": "^0.544.0",
+    "svelte": "^5.38.7",
     "tailwind-merge": "^3.6.0"
   },
   "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^7.3.0",
     "@tailwindcss/vite": "^4.3.3",
     "@types/chrome": "^0.2.2",
-    "@types/react": "^19.2.17",
-    "@types/react-dom": "^19.2.3",
-    "@vitejs/plugin-react": "^6.0.3",
+    "@types/node": "^24.3.0",
+    "@typescript/native": "npm:typescript@^7.0.0-dev.20260831",
     "@voidzero-dev/vite-plus-core": "^0.2.5",
+    "svelte-check": "^4.3.1",
     "tailwindcss": "^4.3.3",
-    "typescript": "^7.0.2",
+    "typescript": "~6.0.2",
     "vite-plus": "^0.2.5",
     "vitest": "4.1.10"
-  }
+  },
+  "engines": {
+    "bun": ">=1.4.0"
+  },
+  "packageManager": "bun@1.4.0"
 }
