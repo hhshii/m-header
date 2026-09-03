@@ -7,7 +7,7 @@
     "dev": "vp dev",
     "dev:ext": "vp build --watch",
     "chrome:ext": "node scripts/open-extension.mjs",
-    "debug:ext": "pnpm build && pnpm chrome:ext",
+    "debug:ext": "bun run build && bun run chrome:ext",
     "build": "vp build",
     "check": "vp check",
     "test": "vp test --run"
@@ -33,5 +33,9 @@
     "typescript": "^7.0.2",
     "vite-plus": "^0.2.5",
     "vitest": "4.1.10"
-  }
+  },
+  "engines": {
+    "bun": ">=1.4.0"
+  },
+  "packageManager": "bun@1.4.0"
 }
