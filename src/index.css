@@ -476,11 +476,59 @@ body.options-body {
   border-bottom: 1px solid hsl(var(--border-default) / 0.72);
 }
 
-.brand-mark > img {
-  width: 34px;
-  height: 34px;
+.pixel-brand {
+  position: relative;
+  display: grid;
+  width: 36px;
+  height: 36px;
   flex: none;
+  place-items: center;
+  overflow: visible;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  outline: none;
+  background: transparent;
+  box-shadow: none;
+  transition:
+    filter 200ms ease,
+    transform 180ms var(--ease-out);
+}
+
+.pixel-brand > canvas {
+  position: absolute;
+  z-index: 2;
+  display: block;
+  width: 36px;
+  height: 36px;
   image-rendering: pixelated;
+}
+
+.pixel-brand > .pixel-brand-fallback {
+  z-index: 1;
+  opacity: 0.48;
+}
+
+.pixel-brand-glow {
+  position: absolute;
+  z-index: 1;
+  inset: 20%;
+  border-radius: 50%;
+  background: hsl(var(--focus-cyan) / 0.18);
+  filter: blur(7px);
+  opacity: 0.22;
+  pointer-events: none;
+  transition:
+    opacity 180ms ease,
+    transform 300ms var(--ease-out);
+}
+
+.pixel-brand:focus-visible {
+  filter: drop-shadow(0 0 4px hsl(var(--focus-cyan) / 0.72));
+}
+
+.pixel-brand:active {
+  transform: scale(0.94);
 }
 
 .brand-mark > strong {
@@ -1901,6 +1949,15 @@ input[type='radio']:focus-visible {
 }
 
 @media (hover: hover) and (pointer: fine) {
+  .pixel-brand:hover {
+    filter: drop-shadow(0 0 5px hsl(var(--focus-cyan) / 0.38));
+  }
+
+  .pixel-brand:hover .pixel-brand-glow {
+    opacity: 0.62;
+    transform: scale(1.35);
+  }
+
   .profile-select:hover,
   .rule-row:hover,
   .motion-row:hover {
@@ -2415,5 +2472,9 @@ input[type='radio']:focus-visible {
     animation-duration: 0.001ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.001ms !important;
+  }
+
+  .pixel-brand-glow {
+    display: none;
   }
 }
