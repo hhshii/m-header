@@ -1,4 +1,5 @@
 import { createDraftPromoter } from './lib/draft-sync';
+import { createToolbarIconImageData } from './lib/action-icon';
 import {
   discardMatchingHeaderDraft,
   HEADER_DRAFT_STORAGE_KEY,
@@ -24,6 +25,8 @@ const refreshDynamicRules = createRuleSynchronizer({
   updateSessionRules: (options) => chrome.declarativeNetRequest.updateSessionRules(options),
   setBadgeText: (details) => chrome.action.setBadgeText(details),
   setBadgeBackgroundColor: (details) => chrome.action.setBadgeBackgroundColor(details),
+  setIcon: ({ enabled }) =>
+    chrome.action.setIcon({ imageData: createToolbarIconImageData(enabled) }),
   resolveContext: async (state) => ({
     tabIdsByGroup: await resolveTabIdsByGroup(state, (query) => chrome.tabs.query(query)),
   }),

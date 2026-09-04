@@ -9,8 +9,13 @@ type RuleSynchronizerDependencies = {
   updateSessionRules?: (options: chrome.declarativeNetRequest.UpdateRuleOptions) => Promise<void>;
   setBadgeText: (details: { text: string }) => Promise<void>;
   setBadgeBackgroundColor: (details: { color: string }) => Promise<void>;
+  setIcon: (details: { enabled: boolean }) => Promise<void>;
   resolveContext?: (state: HeaderState) => Promise<RuleCompilationContext>;
 };
+
+export function hasEnabledProfile(state: HeaderState): boolean {
+  return state.groups.some((group) => group.enabled);
+}
 
 export function createRuleSynchronizer(dependencies: RuleSynchronizerDependencies) {
   let pending: Promise<void> = Promise.resolve();
@@ -54,6 +59,7 @@ async function refreshDynamicRules(
     text: enabledRuleCount ? String(enabledRuleCount) : '',
   });
   await dependencies.setBadgeBackgroundColor({ color: '#0f62fe' });
+  await dependencies.setIcon({ enabled: hasEnabledProfile(state) });
 
   return { ok: true, ruleCount: enabledRuleCount };
 }

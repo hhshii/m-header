@@ -18,6 +18,7 @@ describe('createRuleSynchronizer', () => {
       updateDynamicRules,
       setBadgeText: vi.fn().mockResolvedValue(undefined),
       setBadgeBackgroundColor: vi.fn().mockResolvedValue(undefined),
+      setIcon: vi.fn().mockResolvedValue(undefined),
     });
 
     const firstRefresh = synchronize();
@@ -40,18 +41,21 @@ describe('createRuleSynchronizer', () => {
       { id: 'f2', enabled: true, pattern: 'beta', matchType: 'contains' },
     ];
     const setBadgeText = vi.fn().mockResolvedValue(undefined);
+    const setIcon = vi.fn().mockResolvedValue(undefined);
     const synchronize = createRuleSynchronizer({
       loadState: vi.fn().mockResolvedValue(state),
       getDynamicRules: vi.fn().mockResolvedValue([]),
       updateDynamicRules: vi.fn().mockResolvedValue(undefined),
       setBadgeText,
       setBadgeBackgroundColor: vi.fn().mockResolvedValue(undefined),
+      setIcon,
     });
 
     const result = await synchronize();
 
     expect(result.ruleCount).toBe(2);
     expect(setBadgeText).toHaveBeenCalledWith({ text: '2' });
+    expect(setIcon).toHaveBeenCalledWith({ enabled: true });
   });
 
   it('routes browser-scoped rules through the session rules API', async () => {
@@ -69,6 +73,7 @@ describe('createRuleSynchronizer', () => {
       updateSessionRules,
       setBadgeText: vi.fn().mockResolvedValue(undefined),
       setBadgeBackgroundColor: vi.fn().mockResolvedValue(undefined),
+      setIcon: vi.fn().mockResolvedValue(undefined),
     });
 
     await synchronize();
@@ -78,6 +83,24 @@ describe('createRuleSynchronizer', () => {
       addRules: [],
     });
     expect(updateSessionRules.mock.calls[0][0].addRules[0].condition.tabIds).toEqual([42]);
+  });
+
+  it('uses grayscale toolbar icons when every profile is disabled', async () => {
+    const state = createState('X-Inactive');
+    state.groups[0].enabled = false;
+    const setIcon = vi.fn().mockResolvedValue(undefined);
+    const synchronize = createRuleSynchronizer({
+      loadState: vi.fn().mockResolvedValue(state),
+      getDynamicRules: vi.fn().mockResolvedValue([]),
+      updateDynamicRules: vi.fn().mockResolvedValue(undefined),
+      setBadgeText: vi.fn().mockResolvedValue(undefined),
+      setBadgeBackgroundColor: vi.fn().mockResolvedValue(undefined),
+      setIcon,
+    });
+
+    await synchronize();
+
+    expect(setIcon).toHaveBeenCalledWith({ enabled: false });
   });
 });
 
