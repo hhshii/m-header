@@ -8,6 +8,7 @@
     "dev:ext": "vp build --watch",
     "chrome:ext": "node scripts/open-extension.mjs",
     "debug:ext": "bun run build && bun run chrome:ext",
+    "icons": "bun scripts/generate-icons.mjs",
     "build": "vp build",
     "check": "vp check && svelte-check --tsconfig ./tsconfig.json --tsgo",
     "test": "vp test --run"

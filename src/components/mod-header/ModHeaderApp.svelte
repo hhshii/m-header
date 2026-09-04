@@ -46,6 +46,7 @@
   import type { BrowserScopeType, DomainFilter, HeaderGroup } from '@/lib/types';
   import ActionPicker from './ActionPicker.svelte';
   import { EditorSession } from './editor-session.svelte';
+  import PixelBrandMark from './PixelBrandMark.svelte';
   import {
     createCookie,
     createCspDirective,
@@ -315,7 +316,7 @@
 <main class:options-surface={surface === 'options'} class:popup-surface={surface === 'popup'} class="app-shell">
   <div class="app-frame" bind:this={appFrame} aria-hidden={session.actionPickerMode ? 'true' : undefined} inert={!session.loaded || session.actionPickerMode ? true : undefined}>
     <aside class="profile-rail" aria-label="Profiles">
-      <div class="brand-mark"><img src="/icon.svg" alt="" /><strong>GHC</strong></div>
+      <div class="brand-mark"><PixelBrandMark /><strong>GHC</strong></div>
       <label class="profile-master-switch" title={profilesEnabled ? 'Disable all profiles' : 'Enable all profiles'}>
         <span>Profiles</span>
         <Switch insideLabel ariaLabel={profilesEnabled ? 'Disable all profiles' : 'Enable all profiles'} checked={profilesEnabled} onchange={toggleAllProfiles} />
