@@ -1,25 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" role="img" aria-label="GHC">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" role="img" aria-label="GHC" shape-rendering="crispEdges">
   <title>GHC — Global Header Control</title>
-  <rect x="8" y="8" width="112" height="112" rx="22" fill="#09111f" />
-  <path d="M8 31V8h23zM97 120h23V97z" fill="#122540" />
-
-  <!-- G -->
-  <path d="M19 34h24v8H19zm0 8h8v32h-8zm0 32h24v8H19zm16-16h8v24h-8zm-8 0h16v8H27z" fill="#62d4ff" />
-  <rect x="19" y="34" width="8" height="8" fill="#89e5ff" />
-  <rect x="35" y="74" width="8" height="8" fill="#2e9cff" />
-
-  <!-- H -->
-  <path d="M51 34h8v48h-8zm24 0h8v48h-8zM59 54h16v8H59z" fill="#4f9dff" />
-  <rect x="51" y="34" width="8" height="8" fill="#72b8ff" />
-  <rect x="75" y="74" width="8" height="8" fill="#317fe8" />
-
-  <!-- C -->
-  <path d="M91 34h24v8H91zm0 8h8v32h-8zm0 32h24v8H91z" fill="#66e3b4" />
-  <rect x="107" y="34" width="8" height="8" fill="#8af0c9" />
-  <rect x="91" y="74" width="8" height="8" fill="#39bd8a" />
-
-  <rect x="19" y="94" width="8" height="8" fill="#2e9cff" />
-  <rect x="31" y="94" width="44" height="8" fill="#172f50" />
-  <rect x="79" y="94" width="16" height="8" fill="#66e3b4" />
-  <rect x="99" y="94" width="16" height="8" fill="#172f50" />
+  <path fill="#1aafc2" d="M0 3h4v1H0zm0 1h1v1H0zm0 1h1v1H0zm2 0h2v1H2zM0 6h1v1H0zm3 0h1v1H3zM0 7h4v1H0zm2 3h7v1H2zM0 12h1v1H0zm14 0h1v1h-1z"/>
+  <path fill="#4ae8d6" d="M5 3h1v1H5zm2 0h2v1H7zM5 4h1v1H5zm2 0h2v1H7zM5 5h4v1H5zM5 6h1v1H5zm2 0h2v1H7zM5 7h1v1H5zm2 0h2v1H7zm5 3h1v1h-1zM2 12h2v1H2zm3 0h6v1H5z"/>
+  <path fill="#99f08c" d="M10 3h4v1h-4zm0 1h1v1h-1zm0 1h1v1h-1zm0 1h1v1h-1zm0 1h4v1h-4zM0 10h1v1H0zm12 0h3v1h-3zM12 12h1v1h-1z"/>
 </svg>
