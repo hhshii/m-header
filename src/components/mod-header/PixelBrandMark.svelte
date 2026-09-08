@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Button } from '@/components/ui/button/index.js';
   import { onMount } from 'svelte';
 
   const GRID_SIZE = 15;
@@ -522,7 +523,7 @@
   }
 </script>
 
-<button
+<Button variant="ghost"
   class="pixel-brand"
   type="button"
   aria-label="Animate GHC signal"
@@ -537,4 +538,4 @@
   <canvas class="pixel-brand-fallback" bind:this={fallbackCanvas} aria-hidden="true"></canvas>
   <canvas bind:this={canvas} aria-hidden="true"></canvas>
   <span class="pixel-brand-glow" aria-hidden="true"></span>
-</button>
+</Button>

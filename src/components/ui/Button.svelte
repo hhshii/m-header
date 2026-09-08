@@ -1,13 +1,13 @@
 <script lang="ts">
+  import { Button as Primitive, type ButtonProps as PrimitiveProps } from './button/index.js';
   import type { Snippet } from 'svelte';
-  import type { HTMLButtonAttributes } from 'svelte/elements';
   import { cn } from '@/lib/utils';
 
   type ButtonVariant = 'default' | 'destructive' | 'outline' | 'ghost' | 'toolbar';
   type ButtonKind = 'primary' | 'secondary' | 'ghost' | 'toolbar' | 'dangerGhost';
   type ButtonSize = 'default' | 'sm' | 'icon';
 
-  type Props = HTMLButtonAttributes & {
+  type Props = Omit<PrimitiveProps, 'variant' | 'size'> & {
     children?: Snippet;
     variant?: ButtonVariant;
     kind?: ButtonKind;
@@ -59,8 +59,10 @@
   );
 </script>
 
-<button
-  {type}
+<Primitive
+  variant={resolvedVariant === 'toolbar' ? 'ghost' : resolvedVariant}
+  size={resolvedSize}
+  type={type ?? 'button'}
   aria-label={ariaLabel}
   data-testid={dataTestid}
   data-variant={kind === 'dangerGhost' ? 'danger' : resolvedVariant}
@@ -68,4 +70,4 @@
   {...rest}
 >
   {@render children?.()}
-</button>
+</Primitive>

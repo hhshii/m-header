@@ -1,6 +1,13 @@
 @import 'tailwindcss';
 
+/* Match the persisted theme used by the extension, rather than OS dark mode. */
+@custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
+
 @theme inline {
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-xl: 12px;
   --color-background: hsl(var(--background));
   --color-foreground: hsl(var(--foreground));
   --color-card: hsl(var(--card));
@@ -32,6 +39,7 @@
 
   --popup-width: 540px;
   --popup-height: 600px;
+  --popup-min-height: 420px;
 
   /* Semantic palette. The legacy names remain available to Tailwind utilities. */
   --surface-canvas: 222 25% 6%;
@@ -87,7 +95,7 @@
   --shadow-rail: 12px 0 28px hsl(222 45% 2% / 0.14);
   --shadow-command: inset 0 1px 0 hsl(0 0% 100% / 0.045), 0 8px 22px hsl(222 45% 2% / 0.16);
   --shadow-footer: inset 0 1px 0 hsl(0 0% 100% / 0.03), 0 -10px 24px hsl(222 45% 2% / 0.18);
-  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 :root[data-theme='light'] {
@@ -239,7 +247,7 @@ textarea:disabled {
   min-width: var(--popup-width);
   max-width: var(--popup-width);
   height: auto;
-  min-height: 0;
+  min-height: var(--popup-min-height);
   max-height: var(--popup-height);
   interpolate-size: allow-keywords;
 }
@@ -247,11 +255,12 @@ textarea:disabled {
 .popup-surface .app-frame {
   width: 100%;
   height: auto;
+  min-height: var(--popup-min-height);
   max-height: var(--popup-height);
   border: 0;
   border-radius: 0;
   box-shadow: none;
-  transition: height 180ms var(--ease-out);
+  /* Keep geometry immediate; profile content provides transition feedback. */
 }
 
 .popup-surface .quick-bar {
@@ -271,7 +280,7 @@ html.popup-page #root {
   min-width: var(--popup-width);
   max-width: var(--popup-width);
   height: auto;
-  min-height: 0;
+  min-height: var(--popup-min-height);
   max-height: var(--popup-height);
   overflow: hidden;
 }
@@ -679,10 +688,10 @@ body.options-body {
   width: 100%;
   min-width: 0;
   height: 25px;
-  padding: 0;
+  padding: 4px 10px;
   overflow: hidden;
-  border: 0;
-  border-bottom: 1px solid transparent;
+  border: 1px solid transparent;
+  border-radius: 4px;
   outline: none;
   background: transparent;
   color: hsl(var(--text-primary));
@@ -693,12 +702,12 @@ body.options-body {
 }
 
 .profile-title input:hover {
-  border-bottom-color: hsl(var(--border-default));
+  border-color: hsl(var(--border-default));
 }
 
 .profile-title input:focus-visible {
-  border-bottom-color: hsl(var(--focus-cyan));
-  box-shadow: 0 1px 0 hsl(var(--focus-cyan) / 0.46);
+  border-color: hsl(var(--accent-blue));
+  box-shadow: 0 0 0 2px hsl(var(--accent-blue) / 0.14);
 }
 
 .profile-title small {
@@ -1240,7 +1249,7 @@ select.field-control {
 textarea.field-control {
   height: auto;
   min-height: 112px;
-  resize: vertical;
+  resize: none;
   font-family: var(--font-mono);
   line-height: 1.55;
 }
@@ -1625,6 +1634,8 @@ input[type='radio']:focus-visible {
 
 .transfer-panel {
   display: flex;
+  width: 100%;
+  max-width: 100%;
   min-width: 0;
   flex: none;
   flex-direction: column;
@@ -1670,9 +1681,13 @@ input[type='radio']:focus-visible {
 
 .transfer-panel textarea {
   width: 100%;
+  field-sizing: fixed;
+  height: 180px;
   min-height: 128px;
+  max-height: 180px;
+  overflow: auto;
   padding: 8px;
-  resize: vertical;
+  resize: none;
   border: 1px solid hsl(var(--border-default));
   border-radius: var(--radius-control);
   outline: none;
@@ -1958,13 +1973,13 @@ input[type='radio']:focus-visible {
     transform: scale(1.35);
   }
 
-  .profile-select:hover,
+  .profile-card:not(.active) .profile-select:hover,
   .rule-row:hover,
   .motion-row:hover {
     background: hsl(var(--surface-hover) / 0.66);
   }
 
-  .profile-card:hover,
+  .profile-card:not(.active):hover,
   .rule-row:hover {
     box-shadow: inset 2px 0 0 hsl(var(--accent-blue) / 0.64);
   }
@@ -2476,5 +2491,565 @@ input[type='radio']:focus-visible {
 
   .pixel-brand-glow {
     display: none;
+  }
+}
+
+/* Compact profile workspace, based on the selected design. */
+:root {
+  --rail-width: 50px;
+}
+:root[data-theme='light'] {
+  --surface-canvas: 0 0% 100%;
+  --surface-shell: 210 35% 98%;
+  --surface-section: 0 0% 100%;
+  --surface-control: 210 25% 93%;
+  --border-subtle: 215 28% 88%;
+  --border-default: 215 28% 84%;
+  --accent-blue: 214 100% 50%;
+}
+.app-shell .profile-rail {
+  width: 50px;
+  min-width: 50px;
+  box-shadow: none;
+}
+.app-shell .brand-mark {
+  min-height: 48px;
+  height: 48px;
+  padding: 8px;
+  border: 0;
+}
+.app-shell .profile-rail > button {
+  width: 32px;
+  height: 32px;
+  min-height: 32px;
+  margin: 0 auto 8px;
+  border: 1px solid hsl(var(--border-default));
+  border-radius: 5px;
+}
+.app-shell .profile-list {
+  padding: 0 7px 8px;
+  gap: 6px;
+}
+.app-shell .profile-card {
+  display: block;
+  min-height: 36px;
+  flex: 0 0 36px;
+  border-radius: 5px;
+  box-shadow: none;
+}
+.app-shell .profile-select {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 34px;
+  height: 100%;
+  padding: 0;
+  gap: 0;
+}
+.app-shell .profile-copy {
+  display: none;
+}
+.app-shell .profile-number {
+  font-size: 14px;
+  font-weight: 650;
+  text-align: center;
+}
+.app-shell .profile-card[data-enabled='true']:not(.active) {
+  background: hsl(var(--surface-canvas));
+  border-color: hsl(var(--border-default));
+  color: hsl(var(--text-primary));
+}
+.app-shell .profile-card[data-enabled='false']:not(.active) {
+  background: hsl(var(--surface-control));
+  border-color: hsl(var(--border-subtle));
+  color: hsl(var(--text-tertiary));
+}
+.app-shell .profile-card.active {
+  background: hsl(var(--accent-blue) / 0.1);
+  border-color: hsl(var(--accent-blue) / 0.55);
+  box-shadow: inset 2px 0 hsl(var(--accent-blue));
+}
+.app-shell .command-bar {
+  min-height: 58px;
+  padding: 10px 12px;
+  gap: 8px;
+  box-shadow: none;
+  background: hsl(var(--surface-canvas));
+  backdrop-filter: none;
+}
+.command-bar::after {
+  display: none;
+}
+.app-shell .profile-title input {
+  font-size: 18px;
+  line-height: 24px;
+  height: 34px;
+}
+.app-shell .profile-index {
+  width: 34px;
+  height: 34px;
+  border-radius: 5px;
+  background: hsl(var(--surface-shell));
+  border: 1px solid hsl(var(--border-default));
+  box-shadow: none;
+  color: hsl(var(--text-primary));
+}
+.save-status {
+  font-size: 10px;
+  color: hsl(var(--text-secondary));
+  white-space: nowrap;
+}
+.profile-context-menu {
+  position: fixed;
+  right: auto;
+  z-index: 100;
+  width: 184px;
+}
+.app-shell .section-toolbar {
+  min-height: 46px;
+  padding: 8px 12px;
+  background: hsl(var(--surface-canvas));
+  box-shadow: none;
+}
+.app-shell .section-toolbar h2 {
+  font-size: 14px;
+}
+.app-shell .header-row {
+  grid-template-columns: 20px minmax(0, 1.1fr) 72px minmax(0, 1.3fr) 24px;
+  grid-template-rows: auto;
+  gap: 8px;
+  padding: 14px 12px;
+}
+.app-shell .filter-row {
+  grid-template-columns: 20px 106px minmax(0, 1fr) 24px 24px;
+  gap: 8px;
+  padding: 14px 12px;
+}
+.app-shell .rule-row .icon-button {
+  width: 24px;
+  min-width: 24px;
+}
+.app-shell .field-control {
+  background: hsl(var(--surface-canvas));
+  border-color: hsl(var(--border-default));
+  box-shadow: none;
+  border-radius: 5px;
+  font-size: 12px;
+}
+.app-shell .header-row > .row-error {
+  grid-row: 2;
+  grid-column: 2 / -1;
+}
+.app-shell .quick-bar {
+  padding: 10px 12px;
+  background: hsl(var(--surface-canvas));
+  box-shadow: none;
+}
+.app-shell .quick-actions {
+  gap: 6px;
+}
+.app-shell .quick-actions .primary-button {
+  background: hsl(var(--surface-shell));
+  color: hsl(var(--text-primary));
+  border: 1px solid hsl(var(--border-default));
+  border-radius: 5px;
+  box-shadow: none;
+  padding: 0 8px;
+  font-size: 12px;
+}
+.app-shell .quick-actions .primary-button:first-child {
+  background: hsl(var(--accent-blue) / 0.09);
+  color: hsl(var(--accent-blue));
+  border-color: hsl(var(--accent-blue) / 0.25);
+}
+.app-shell .quick-actions .button-label {
+  display: inline;
+}
+.app-shell .command-bar > .icon-button {
+  color: hsl(var(--text-primary));
+  background: hsl(var(--surface-shell));
+  border: 1px solid hsl(var(--border-default));
+  box-shadow: none;
+}
+
+/* Share the trailing action column between section headings and rule rows. */
+.app-shell .section-toolbar > .icon-button {
+  width: 24px;
+  min-width: 24px;
+}
+.app-shell .rule-row {
+  align-items: center;
+}
+.custom-select {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  text-align: left;
+  cursor: pointer;
+}
+.custom-select > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.custom-select > svg {
+  flex: none;
+  color: hsl(var(--text-secondary));
+}
+.select-popover {
+  z-index: 150;
+  min-width: var(--bits-select-anchor-width);
+  max-height: var(--bits-select-content-available-height);
+  overflow-y: auto;
+  padding: 4px;
+  border: 1px solid hsl(var(--border-default));
+  border-radius: 7px;
+  background: hsl(var(--surface-shell));
+  color: hsl(var(--text-primary));
+  box-shadow: 0 6px 20px hsl(220 20% 10% / 0.15);
+  outline: none;
+}
+.select-option {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 30px;
+  padding: 5px 8px;
+  border-radius: 4px;
+  font-size: 12px;
+  cursor: pointer;
+  outline: none;
+}
+.select-option[data-highlighted] {
+  background: hsl(var(--accent-blue) / 0.12);
+}
+.select-option[data-disabled] {
+  color: hsl(var(--text-tertiary));
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* Select triggers are buttons too; keep them out of legacy action placement. */
+.app-shell .filter-row > .custom-select.op-field {
+  grid-column: 2;
+  grid-row: 1;
+}
+.app-shell .custom-select {
+  padding-inline: 8px;
+}
+/* shadcn-svelte primitives retain the workspace's compact control geometry. */
+.app-shell .rule-row > .checkbox {
+  grid-column: 1;
+  grid-row: 1;
+}
+.app-shell .switch {
+  justify-content: flex-start;
+}
+.app-shell .switch > [data-slot='switch-thumb'] {
+  width: 16px;
+  height: 16px;
+}
+.app-shell .switch > [data-slot='switch-thumb'][data-state='checked'] {
+  transform: translateX(16px);
+}
+.app-shell .switch > [data-slot='switch-thumb'][data-state='unchecked'] {
+  transform: translateX(1px);
+}
+.app-shell [data-slot='switch'] {
+  border: 1px solid hsl(var(--border-default));
+  background: hsl(var(--surface-control));
+}
+.app-shell [data-slot='switch'][data-state='checked'] {
+  background: hsl(var(--accent-blue));
+  border-color: hsl(var(--accent-blue));
+}
+.app-shell [data-slot='switch-thumb'] {
+  background: hsl(var(--text-secondary));
+}
+.app-shell [data-slot='switch-thumb'][data-state='checked'] {
+  background: white;
+}
+.app-shell [data-slot='checkbox'][data-state='checked'] {
+  background: hsl(var(--accent-blue));
+  border-color: hsl(var(--accent-blue));
+  color: white;
+}
+
+/* Purposeful feedback: fast, interruptible, and geometry-preserving. */
+:root {
+  --feedback-duration: 120ms;
+  --popover-duration: 180ms;
+}
+.app-shell .profile-select,
+.app-shell .icon-button,
+.app-shell .primary-button,
+.app-shell .custom-select,
+.app-shell .field-control {
+  transition-property: background-color, border-color, color, box-shadow;
+  transition-duration: var(--feedback-duration);
+  transition-timing-function: ease;
+}
+.app-shell .profile-select:focus-visible {
+  outline: 2px solid hsl(var(--accent-blue));
+  outline-offset: -3px;
+  border-radius: 4px;
+}
+.app-shell .custom-select[data-state='open'] {
+  border-color: hsl(var(--accent-blue));
+  box-shadow: 0 0 0 2px hsl(var(--accent-blue) / 0.12);
+}
+.custom-select > svg {
+  transition: transform var(--feedback-duration) var(--ease-out);
+}
+.custom-select[data-state='open'] > svg {
+  transform: rotate(180deg);
+}
+.select-popover {
+  transform-origin: var(--bits-select-content-transform-origin);
+  opacity: 1;
+  transform: scale(1);
+  animation: none;
+  transition:
+    opacity var(--popover-duration) var(--ease-out),
+    transform var(--popover-duration) var(--ease-out);
+}
+.select-popover[data-starting-style],
+.select-popover[data-ending-style] {
+  opacity: 0;
+  transform: scale(0.97);
+}
+.select-option {
+  transition: none;
+}
+@media (hover: hover) and (pointer: fine) {
+  .app-shell .profile-card:not(.active):hover {
+    border-color: hsl(var(--accent-blue) / 0.45);
+  }
+  .app-shell .field-control:hover:not(:disabled) {
+    border-color: hsl(var(--text-secondary) / 0.6);
+  }
+  .app-shell .icon-button:hover:not(:disabled) {
+    background: hsl(var(--accent-blue) / 0.08);
+  }
+  .app-shell .icon-button.is-danger:hover:not(:disabled) {
+    background: hsl(var(--danger) / 0.1);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .custom-select > svg {
+    transform: none !important;
+  }
+  .select-popover {
+    animation: none !important;
+  }
+}
+
+/* Press feedback is reserved for pointer input, with no layout animation. */
+html[data-input-mode='pointer'] .app-shell :is(.icon-button, .primary-button, .profile-select) {
+  transition:
+    transform var(--feedback-duration) var(--ease-out),
+    background-color var(--feedback-duration) ease,
+    border-color var(--feedback-duration) ease,
+    color var(--feedback-duration) ease;
+}
+html[data-input-mode='pointer']
+  .app-shell
+  :is(.icon-button, .primary-button, .profile-select):active:not(:disabled) {
+  transform: scale(0.97);
+}
+html[data-input-mode='keyboard'] *,
+html[data-input-mode='keyboard'] *::before,
+html[data-input-mode='keyboard'] *::after {
+  animation: none !important;
+  transition: none !important;
+}
+html[data-input-mode='keyboard'] .select-popover {
+  opacity: 1;
+  transform: none;
+}
+html[data-input-mode='keyboard']
+  .app-shell
+  :is(.icon-button, .primary-button, .profile-select):active {
+  transform: none;
+  translate: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  html[data-input-mode='pointer'] .select-popover {
+    transform: none;
+    transition: opacity 150ms var(--ease-out) !important;
+  }
+  html[data-input-mode='pointer']
+    .app-shell
+    :is(.icon-button, .primary-button, .profile-select):active {
+    transform: none;
+    translate: none;
+  }
+}
+
+/* Product layout for the shared shadcn-svelte overlays. */
+.configuration-dialog {
+  width: min(500px, calc(100vw - 24px));
+  max-width: 500px;
+  max-height: min(560px, calc(100dvh - 24px));
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  gap: 0;
+}
+.configuration-dialog > [data-slot='tabs'] {
+  min-height: 0;
+  overflow: hidden;
+}
+.configuration-tabs {
+  flex-shrink: 0;
+  margin-right: 28px;
+  margin-bottom: 10px;
+}
+.configuration-dialog .action-list {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 2px;
+}
+.configuration-dialog .action-item {
+  width: 100%;
+  height: auto;
+  justify-content: flex-start;
+  white-space: normal;
+  text-align: left;
+}
+.profile-menu {
+  min-width: 188px;
+}
+.profile-menu [role^='menuitem'] {
+  min-height: 30px;
+  font-size: 12px;
+  gap: 8px;
+}
+.app-shell .profile-select {
+  background: transparent;
+}
+.app-shell .profile-card.active .profile-select:hover {
+  background: transparent;
+}
+.app-shell .pixel-brand {
+  padding: 0;
+}
+.loading-state > [data-slot='skeleton'] {
+  height: 58px;
+  flex-shrink: 0;
+  border-radius: var(--radius-control);
+}
+[data-slot='dialog-content'],
+[data-slot='dropdown-menu-content'],
+[data-slot='context-menu-content'] {
+  animation: none;
+  transition:
+    opacity var(--popover-duration) var(--ease-out),
+    scale var(--popover-duration) var(--ease-out);
+  opacity: 1;
+  scale: 1;
+}
+[data-slot='dropdown-menu-content'] {
+  transform-origin: var(--bits-dropdown-menu-content-transform-origin);
+}
+[data-slot='context-menu-content'] {
+  transform-origin: var(--bits-context-menu-content-transform-origin);
+}
+:is(
+  [data-slot='dialog-content'],
+  [data-slot='dropdown-menu-content'],
+  [data-slot='context-menu-content']
+):is([data-starting-style], [data-ending-style]) {
+  opacity: 0;
+  scale: 0.97;
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-slot='dialog-content'],
+  [data-slot='dropdown-menu-content'],
+  [data-slot='context-menu-content'] {
+    scale: 1 !important;
+  }
+}
+.configuration-tabs [role='tab'][data-state='active'] {
+  background: hsl(var(--surface-canvas));
+  color: hsl(var(--text-primary));
+  box-shadow: 0 1px 3px hsl(var(--text-primary) / 0.12);
+}
+
+/* Ghost text actions must not inherit the legacy primary fill or shadow. */
+.primary-button:is([data-variant='ghost'], [data-variant='toolbar'], [data-variant='danger']) {
+  background: transparent;
+  box-shadow: none;
+  color: hsl(var(--text-secondary));
+}
+.primary-button[data-variant='danger'] {
+  color: hsl(var(--danger));
+}
+@media (hover: hover) and (pointer: fine) {
+  .primary-button:is([data-variant='ghost'], [data-variant='toolbar']):hover:not(:disabled) {
+    background: hsl(var(--surface-hover) / 0.6);
+    box-shadow: none;
+    color: hsl(var(--text-primary));
+  }
+  .primary-button[data-variant='danger']:hover:not(:disabled) {
+    background: hsl(var(--danger) / 0.1);
+    box-shadow: none;
+  }
+}
+.error-banner > div {
+  min-width: 0;
+}
+.error-banner > .primary-button {
+  flex: none;
+  align-self: center;
+}
+
+/* Occasional feedback surfaces fade in without moving the text being read. */
+.error-banner,
+.transfer-panel {
+  opacity: 1;
+  transition: opacity var(--popover-duration) var(--ease-out);
+}
+@starting-style {
+  html[data-input-mode='pointer'] .error-banner,
+  html[data-input-mode='pointer'] .transfer-panel {
+    opacity: 0;
+  }
+}
+[data-slot='dialog-overlay'] {
+  opacity: 1;
+  animation: none;
+  transition: opacity var(--popover-duration) var(--ease-out);
+}
+[data-slot='dialog-overlay']:is([data-starting-style], [data-ending-style]) {
+  opacity: 0;
+}
+
+/* Include buttons rendered in portals, not only the app shell wrappers. */
+html[data-input-mode='pointer'] [data-slot='button']:not(.pixel-brand) {
+  transition-property: transform, background-color, border-color, color;
+  transition-duration: var(--feedback-duration);
+  transition-timing-function: var(--ease-out);
+}
+html[data-input-mode='pointer'] [data-slot='button']:not(.pixel-brand):active:not(:disabled) {
+  transform: scale(0.97);
+  translate: none;
+}
+html[data-input-mode='keyboard'] [data-slot='button']:active {
+  transform: none;
+  translate: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  html[data-input-mode='pointer']
+    :is(.error-banner, .transfer-panel, [data-slot='dialog-overlay']) {
+    transition: opacity 150ms var(--ease-out) !important;
+  }
+  html[data-input-mode='pointer'] [data-slot='button']:active {
+    transform: none !important;
+    translate: none;
   }
 }

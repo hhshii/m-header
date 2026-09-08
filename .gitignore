@@ -3,3 +3,8 @@ node_modules/
 dist/
 .chrome-profile/
 .svelte-check/
+.DS_Store
+
+# Local editor history and design verification notes
+.history/
+/design-qa.md

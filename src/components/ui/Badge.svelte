@@ -1,20 +1,21 @@
 <script lang="ts">
+  import { Badge as Primitive } from './badge/index.js';
   import type { Snippet } from 'svelte';
-  import type { HTMLAttributes } from 'svelte/elements';
+  import type { ComponentProps } from 'svelte';
   import { cn } from '@/lib/utils';
 
-  type Props = HTMLAttributes<HTMLSpanElement> & {
+  type Props = ComponentProps<typeof Primitive> & {
     children?: Snippet;
-    ref?: HTMLSpanElement | null;
+    ref?: HTMLElement | null;
     tone?: 'neutral' | 'accent' | 'success' | 'danger';
     live?: boolean;
   };
 
-  let { children, class: className, ref = $bindable(), tone = 'neutral', live = false, ...rest }: Props = $props();
+  let { children, class: className, ref = $bindable(null), tone = 'neutral', live = false, ...rest }: Props = $props();
 </script>
 
-<span
-  bind:this={ref}
+<Primitive
+  bind:ref
   role={live ? 'status' : undefined}
   aria-live={live ? 'polite' : undefined}
   data-tone={tone}
@@ -28,4 +29,4 @@
   {...rest}
 >
   {@render children?.()}
-</span>
+</Primitive>

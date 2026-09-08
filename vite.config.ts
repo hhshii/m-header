@@ -31,10 +31,10 @@ export default defineConfig({
     include: ['src/**/*.test.ts'],
   },
   lint: {
-    ignorePatterns: ['dist/**', 'node_modules/**'],
+    ignorePatterns: ['dist/**', 'node_modules/**', '.agents/**', '.history/**'],
   },
   fmt: {
-    ignorePatterns: ['dist/**', 'node_modules/**'],
+    ignorePatterns: ['dist/**', 'node_modules/**', '.agents/**', '.history/**'],
     semi: true,
     singleQuote: true,
   },

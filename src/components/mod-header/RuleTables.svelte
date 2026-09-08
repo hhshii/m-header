@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { Input } from '@/components/ui/input/index.js';
+  import SelectControl from '@/components/ui/Select.svelte';
   import { Clock3, Cookie, Globe2, Trash2 } from 'lucide-svelte';
   import Button from '@/components/ui/Button.svelte';
   import Checkbox from '@/components/ui/Checkbox.svelte';
@@ -71,17 +73,11 @@
     {#each headers as header (header.id)}
       <div class="rule-row header-row" class:has-error={issue(header.id)}>
         <Checkbox ariaLabel="Enable header" checked={header.enabled} onchange={(enabled) => updateHeaders(patchItem(headers, header.id, { enabled }))} />
-        <input class="field-control name-field" aria-label="Header name" placeholder="Header name" value={header.name} oninput={(event) => updateHeaders(patchItem(headers, header.id, { name: event.currentTarget.value, ...(headerTarget === 'request' && header.operation === 'append' && !isRequestHeaderAppendSupported(event.currentTarget.value) ? { operation: 'set' as const } : {}) }))} />
-        <select class="field-control op-field" aria-label="Header operation" value={header.operation} onchange={(event) => updateHeaders(patchItem(headers, header.id, { operation: event.currentTarget.value as HeaderOperation }))}>
-          <option value="set">set</option>
-          <option value="append" disabled={headerTarget === 'request' && !isRequestHeaderAppendSupported(header.name)}>append</option>
-          <option value="remove">remove</option>
-        </select>
-        <input class="field-control value-field" aria-label="Header value" aria-invalid={issue(header.id) ? 'true' : undefined} placeholder={header.operation === 'remove' ? 'No value needed' : 'Value'} value={header.value} disabled={header.operation === 'remove'} oninput={(event) => updateHeaders(patchItem(headers, header.id, { value: event.currentTarget.value }))} />
+        <Input class="field-control name-field" aria-label="Header name" placeholder="Header name" value={header.name} oninput={(event) => updateHeaders(patchItem(headers, header.id, { name: event.currentTarget.value, ...(headerTarget === 'request' && header.operation === 'append' && !isRequestHeaderAppendSupported(event.currentTarget.value) ? { operation: 'set' as const } : {}) }))} />
+        <SelectControl class="field-control op-field" ariaLabel="Header operation" value={header.operation} onchange={(value) => updateHeaders(patchItem(headers, header.id, { operation: value as HeaderOperation }))} options={[{ value: 'set', label: 'set' }, { value: 'append', label: 'append', disabled: headerTarget === 'request' && !isRequestHeaderAppendSupported(header.name) }, { value: 'remove', label: 'remove' }]} />
+        <Input class="field-control value-field" aria-label="Header value" aria-invalid={issue(header.id) ? 'true' : undefined} placeholder={header.operation === 'remove' ? 'No value needed' : 'Value'} value={header.value} disabled={header.operation === 'remove'} oninput={(event) => updateHeaders(patchItem(headers, header.id, { value: event.currentTarget.value }))} />
         <Button kind="dangerGhost" icon ariaLabel="Delete header" onclick={() => updateHeaders(headers.filter((item) => item.id !== header.id))}><Trash2 size={15} /></Button>
-        {#if header.operation !== 'remove'}
-          <label class="row-option"><Checkbox insideLabel checked={header.allowEmptyValue === true} onchange={(allowEmptyValue) => updateHeaders(patchItem(headers, header.id, { allowEmptyValue }))} />Allow empty <span>· supports {'{{uuid}}'} and {'{{timestamp}}'}</span></label>
-        {/if}
+
         {#if issue(header.id)}<p class="row-error">{issue(header.id)}</p>{/if}
       </div>
     {/each}
@@ -91,8 +87,8 @@
     {#each group.filters as filter (filter.id)}
       <div class="rule-row filter-row" class:has-error={issue(filter.id)}>
         <Checkbox ariaLabel="Enable URL filter" checked={filter.enabled} onchange={(enabled) => patchGroup({ filters: patchItem(group.filters, filter.id, { enabled }) })} />
-        <select class="field-control op-field" aria-label="URL match mode" value={filter.matchType || 'contains'} onchange={(event) => patchGroup({ filters: patchItem(group.filters, filter.id, { matchType: event.currentTarget.value as UrlFilter['matchType'] }) })}><option value="contains">contains</option><option value="regex">regex</option></select>
-        <input class="field-control value-field" aria-label="URL filter" aria-invalid={issue(filter.id) ? 'true' : undefined} placeholder="example.com/api" value={filter.pattern} spellcheck="false" oninput={(event) => patchGroup({ filters: patchItem(group.filters, filter.id, { pattern: event.currentTarget.value }) })} />
+        <SelectControl class="field-control op-field" ariaLabel="URL match mode" value={filter.matchType || 'contains'} onchange={(value) => patchGroup({ filters: patchItem(group.filters, filter.id, { matchType: value as UrlFilter['matchType'] }) })} options={[{ value: 'contains', label: 'contains' }, { value: 'regex', label: 'regex' }]} />
+        <Input class="field-control value-field" aria-label="URL filter" aria-invalid={issue(filter.id) ? 'true' : undefined} placeholder="example.com/api" value={filter.pattern} spellcheck="false" oninput={(event) => patchGroup({ filters: patchItem(group.filters, filter.id, { pattern: event.currentTarget.value }) })} />
         <Button kind="ghost" icon ariaLabel="Use current host regex" onclick={() => void useCurrentHost(filter)}><Globe2 size={15} /></Button>
         <Button kind="dangerGhost" icon ariaLabel="Delete URL filter" onclick={() => patchGroup({ filters: group.filters.filter((item) => item.id !== filter.id) })}><Trash2 size={15} /></Button>
         {#if issue(filter.id)}<p class="row-error">{issue(filter.id)}</p>{/if}
@@ -107,9 +103,9 @@
     {#each group.redirects as redirect (redirect.id)}
       <div class="rule-row redirect-row" class:has-error={issue(redirect.id)}>
         <Checkbox ariaLabel="Enable redirect" checked={redirect.enabled} onchange={(enabled) => patchGroup({ redirects: patchItem(group.redirects, redirect.id, { enabled }) })} />
-        <select class="field-control op-field" aria-label="Redirect source mode" value={redirect.sourceType || 'contains'} onchange={(event) => patchGroup({ redirects: patchItem(group.redirects, redirect.id, { sourceType: event.currentTarget.value as UrlRedirect['sourceType'] }) })}><option value="contains">contains</option><option value="regex">regex</option></select>
-        <input class="field-control source-field" aria-label="Redirect source pattern" placeholder="Source pattern (optional)" value={redirect.sourcePattern || ''} oninput={(event) => patchGroup({ redirects: patchItem(group.redirects, redirect.id, { sourcePattern: event.currentTarget.value }) })} />
-        <input class="field-control value-field" aria-label="Redirect target URL" aria-invalid={issue(redirect.id) ? 'true' : undefined} placeholder="https://example.com/new-path" value={redirect.targetUrl} oninput={(event) => patchGroup({ redirects: patchItem(group.redirects, redirect.id, { targetUrl: event.currentTarget.value }) })} />
+        <SelectControl class="field-control op-field" ariaLabel="Redirect source mode" value={redirect.sourceType || 'contains'} onchange={(value) => patchGroup({ redirects: patchItem(group.redirects, redirect.id, { sourceType: value as UrlRedirect['sourceType'] }) })} options={[{ value: 'contains', label: 'contains' }, { value: 'regex', label: 'regex' }]} />
+        <Input class="field-control source-field" aria-label="Redirect source pattern" placeholder="Source pattern (optional)" value={redirect.sourcePattern || ''} oninput={(event) => patchGroup({ redirects: patchItem(group.redirects, redirect.id, { sourcePattern: event.currentTarget.value }) })} />
+        <Input class="field-control value-field" aria-label="Redirect target URL" aria-invalid={issue(redirect.id) ? 'true' : undefined} placeholder="https://example.com/new-path" value={redirect.targetUrl} oninput={(event) => patchGroup({ redirects: patchItem(group.redirects, redirect.id, { targetUrl: event.currentTarget.value }) })} />
         <Button kind="dangerGhost" icon ariaLabel="Delete redirect" onclick={() => patchGroup({ redirects: group.redirects.filter((item) => item.id !== redirect.id) })}><Trash2 size={15} /></Button>
         {#if issue(redirect.id)}<p class="row-error">{issue(redirect.id)}</p>{/if}
       </div>
@@ -121,10 +117,10 @@
       {@const cookie = row.cookie}
       <div class="rule-row cookie-row" class:has-error={issue(cookie.id)}>
         <Checkbox ariaLabel="Enable cookie" checked={cookie.enabled} onchange={(enabled) => { const key = row.target === 'request' ? 'requestCookies' : 'responseCookies'; patchGroup({ [key]: patchItem(group[key] || [], cookie.id, { enabled }) }); }} />
-        <select class="field-control target-field" aria-label="Cookie target" value={row.target} onchange={(event) => { const request = (group.requestCookies || []).filter((item) => item.id !== cookie.id); const response = (group.responseCookies || []).filter((item) => item.id !== cookie.id); if (event.currentTarget.value === 'request') request.push(cookie); else response.push(cookie); patchGroup({ requestCookies: request, responseCookies: response }); }}><option value="request">request</option><option value="response">response</option></select>
-        <select class="field-control op-field" aria-label="Cookie operation" value={cookie.operation} onchange={(event) => { const key = row.target === 'request' ? 'requestCookies' : 'responseCookies'; patchGroup({ [key]: patchItem(group[key] || [], cookie.id, { operation: event.currentTarget.value as CookieEntry['operation'] }) }); }}><option value="append">append</option><option value="set">set</option></select>
-        <input class="field-control name-field" aria-label="Cookie name" aria-invalid={issue(cookie.id) ? 'true' : undefined} placeholder="Cookie name" value={cookie.name} oninput={(event) => { const key = row.target === 'request' ? 'requestCookies' : 'responseCookies'; patchGroup({ [key]: patchItem(group[key] || [], cookie.id, { name: event.currentTarget.value }) }); }} />
-        <input class="field-control value-field" aria-label="Cookie value" placeholder={row.target === 'response' ? 'value · Path=/; Secure' : 'value'} value={row.target === 'response' ? [cookie.value, cookie.attributes].filter(Boolean).join(' · ') : cookie.value} oninput={(event) => { const key = row.target === 'request' ? 'requestCookies' : 'responseCookies'; const raw = event.currentTarget.value; const [value, ...attributes] = raw.split(' · '); patchGroup({ [key]: patchItem(group[key] || [], cookie.id, row.target === 'request' ? { value: raw } : { value, attributes: attributes.join(' · ') }) }); }} />
+        <SelectControl class="field-control target-field" ariaLabel="Cookie target" value={row.target} onchange={(value) => { const request = (group.requestCookies || []).filter((item) => item.id !== cookie.id); const response = (group.responseCookies || []).filter((item) => item.id !== cookie.id); if (value === 'request') request.push(cookie); else response.push(cookie); patchGroup({ requestCookies: request, responseCookies: response }); }} options={[{ value: 'request', label: 'request' }, { value: 'response', label: 'response' }]} />
+        <SelectControl class="field-control op-field" ariaLabel="Cookie operation" value={cookie.operation} onchange={(value) => { const key = row.target === 'request' ? 'requestCookies' : 'responseCookies'; patchGroup({ [key]: patchItem(group[key] || [], cookie.id, { operation: value as CookieEntry['operation'] }) }); }} options={[{ value: 'append', label: 'append' }, { value: 'set', label: 'set' }]} />
+        <Input class="field-control name-field" aria-label="Cookie name" aria-invalid={issue(cookie.id) ? 'true' : undefined} placeholder="Cookie name" value={cookie.name} oninput={(event) => { const key = row.target === 'request' ? 'requestCookies' : 'responseCookies'; patchGroup({ [key]: patchItem(group[key] || [], cookie.id, { name: event.currentTarget.value }) }); }} />
+        <Input class="field-control value-field" aria-label="Cookie value" placeholder={row.target === 'response' ? 'value · Path=/; Secure' : 'value'} value={row.target === 'response' ? [cookie.value, cookie.attributes].filter(Boolean).join(' · ') : cookie.value} oninput={(event) => { const key = row.target === 'request' ? 'requestCookies' : 'responseCookies'; const raw = event.currentTarget.value; const [value, ...attributes] = raw.split(' · '); patchGroup({ [key]: patchItem(group[key] || [], cookie.id, row.target === 'request' ? { value: raw } : { value, attributes: attributes.join(' · ') }) }); }} />
         <Button kind="dangerGhost" icon ariaLabel="Delete cookie" onclick={() => patchGroup({ requestCookies: (group.requestCookies || []).filter((item) => item.id !== cookie.id), responseCookies: (group.responseCookies || []).filter((item) => item.id !== cookie.id) })}><Trash2 size={15} /></Button>
         {#if issue(cookie.id)}<p class="row-error">{issue(cookie.id)}</p>{/if}
       </div>
@@ -138,8 +134,8 @@
       <div class="rule-row shortcut-row">
         <Checkbox ariaLabel={`Enable ${shortcut.name}`} checked={header?.enabled || false} onchange={(enabled) => patchGroup(shortcut.target === 'request' ? { requestHeaders: upsertNamedHeader(list, shortcut.name, { enabled }) } : { responseHeaders: upsertNamedHeader(list, shortcut.name, { enabled }) })} />
         <span class="shortcut-label"><Cookie size={15} />{shortcut.name}</span>
-        <select class="field-control op-field" aria-label={`${shortcut.name} operation`} value={header?.operation || 'set'} onchange={(event) => patchGroup(shortcut.target === 'request' ? { requestHeaders: upsertNamedHeader(list, shortcut.name, { operation: event.currentTarget.value as HeaderOperation }) } : { responseHeaders: upsertNamedHeader(list, shortcut.name, { operation: event.currentTarget.value as HeaderOperation }) })}><option value="set">set</option><option value="append">append</option><option value="remove">remove</option></select>
-        <input class="field-control value-field" aria-label={`${shortcut.name} value`} placeholder={shortcut.placeholder} value={header?.value || ''} disabled={header?.operation === 'remove'} oninput={(event) => patchGroup(shortcut.target === 'request' ? { requestHeaders: upsertNamedHeader(list, shortcut.name, { value: event.currentTarget.value }) } : { responseHeaders: upsertNamedHeader(list, shortcut.name, { value: event.currentTarget.value }) })} />
+        <SelectControl class="field-control op-field" ariaLabel={`${shortcut.name} operation`} value={header?.operation || 'set'} onchange={(value) => patchGroup(shortcut.target === 'request' ? { requestHeaders: upsertNamedHeader(list, shortcut.name, { operation: value as HeaderOperation }) } : { responseHeaders: upsertNamedHeader(list, shortcut.name, { operation: value as HeaderOperation }) })} options={[{ value: 'set', label: 'set' }, { value: 'append', label: 'append' }, { value: 'remove', label: 'remove' }]} />
+        <Input class="field-control value-field" aria-label={`${shortcut.name} value`} placeholder={shortcut.placeholder} value={header?.value || ''} disabled={header?.operation === 'remove'} oninput={(event) => patchGroup(shortcut.target === 'request' ? { requestHeaders: upsertNamedHeader(list, shortcut.name, { value: event.currentTarget.value }) } : { responseHeaders: upsertNamedHeader(list, shortcut.name, { value: event.currentTarget.value }) })} />
         <Button kind="dangerGhost" icon ariaLabel={`Delete ${shortcut.name}`} disabled={!header} onclick={() => patchGroup(shortcut.target === 'request' ? { requestHeaders: list.filter((item) => !isNamedHeader(item, shortcut.name)) } : { responseHeaders: list.filter((item) => !isNamedHeader(item, shortcut.name)) })}><Trash2 size={15} /></Button>
       </div>
     {/each}
@@ -149,8 +145,8 @@
     {#each group.cspDirectives || [] as directive (directive.id)}
       <div class="rule-row csp-row" class:has-error={issue(directive.id)}>
         <Checkbox ariaLabel="Enable CSP directive" checked={directive.enabled} onchange={(enabled) => patchGroup({ cspDirectives: patchItem(group.cspDirectives || [], directive.id, { enabled }) })} />
-        <input class="field-control name-field" aria-label="CSP directive" aria-invalid={issue(directive.id) ? 'true' : undefined} placeholder="default-src" value={directive.name} oninput={(event) => patchGroup({ cspDirectives: patchItem(group.cspDirectives || [], directive.id, { name: event.currentTarget.value }) })} />
-        <input class="field-control value-field" aria-label="CSP value" placeholder="'self' https:" value={directive.value} oninput={(event) => patchGroup({ cspDirectives: patchItem(group.cspDirectives || [], directive.id, { value: event.currentTarget.value }) })} />
+        <Input class="field-control name-field" aria-label="CSP directive" aria-invalid={issue(directive.id) ? 'true' : undefined} placeholder="default-src" value={directive.name} oninput={(event) => patchGroup({ cspDirectives: patchItem(group.cspDirectives || [], directive.id, { name: event.currentTarget.value }) })} />
+        <Input class="field-control value-field" aria-label="CSP value" placeholder="'self' https:" value={directive.value} oninput={(event) => patchGroup({ cspDirectives: patchItem(group.cspDirectives || [], directive.id, { value: event.currentTarget.value }) })} />
         <Button kind="dangerGhost" icon ariaLabel="Delete CSP directive" onclick={() => patchGroup({ cspDirectives: (group.cspDirectives || []).filter((item) => item.id !== directive.id) })}><Trash2 size={15} /></Button>
         {#if issue(directive.id)}<p class="row-error">{issue(directive.id)}</p>{/if}
       </div>
@@ -161,9 +157,9 @@
     {#each group.domainFilters || [] as filter (filter.id)}
       <div class="rule-row domain-row" class:has-error={issue(filter.id)}>
         <Checkbox ariaLabel="Enable domain filter" checked={filter.enabled} onchange={(enabled) => patchGroup({ domainFilters: patchItem(group.domainFilters || [], filter.id, { enabled }) })} />
-        <select class="field-control target-field" aria-label="Domain target" value={filter.target} onchange={(event) => patchGroup({ domainFilters: patchItem(group.domainFilters || [], filter.id, { target: event.currentTarget.value as DomainFilter['target'] }) })}><option value="request">request</option><option value="tab">tab</option></select>
-        <select class="field-control op-field" aria-label="Domain inclusion" value={filter.excluded ? 'exclude' : 'include'} onchange={(event) => patchGroup({ domainFilters: patchItem(group.domainFilters || [], filter.id, { excluded: event.currentTarget.value === 'exclude' }) })}><option value="include">include</option><option value="exclude">exclude</option></select>
-        <input class="field-control value-field" aria-label="Domain" aria-invalid={issue(filter.id) ? 'true' : undefined} placeholder="api.example.com" value={filter.domain} oninput={(event) => patchGroup({ domainFilters: patchItem(group.domainFilters || [], filter.id, { domain: event.currentTarget.value }) })} />
+        <SelectControl class="field-control target-field" ariaLabel="Domain target" value={filter.target} onchange={(value) => patchGroup({ domainFilters: patchItem(group.domainFilters || [], filter.id, { target: value as DomainFilter['target'] }) })} options={[{ value: 'request', label: 'request' }, { value: 'tab', label: 'tab' }]} />
+        <SelectControl class="field-control op-field" ariaLabel="Domain inclusion" value={filter.excluded ? 'exclude' : 'include'} onchange={(value) => patchGroup({ domainFilters: patchItem(group.domainFilters || [], filter.id, { excluded: value === 'exclude' }) })} options={[{ value: 'include', label: 'include' }, { value: 'exclude', label: 'exclude' }]} />
+        <Input class="field-control value-field" aria-label="Domain" aria-invalid={issue(filter.id) ? 'true' : undefined} placeholder="api.example.com" value={filter.domain} oninput={(event) => patchGroup({ domainFilters: patchItem(group.domainFilters || [], filter.id, { domain: event.currentTarget.value }) })} />
         <Button kind="dangerGhost" icon ariaLabel="Delete domain filter" onclick={() => patchGroup({ domainFilters: (group.domainFilters || []).filter((item) => item.id !== filter.id) })}><Trash2 size={15} /></Button>
         {#if issue(filter.id)}<p class="row-error">{issue(filter.id)}</p>{/if}
       </div>
