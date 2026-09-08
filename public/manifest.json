@@ -3,7 +3,7 @@
   "name": "GHC — Global Header Control",
   "short_name": "GHC",
   "description": "Modify headers, cookies, redirects, and request filters in reusable profiles.",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "permissions": ["activeTab", "alarms", "declarativeNetRequest", "storage", "tabs"],
   "host_permissions": ["<all_urls>"],
   "background": {
