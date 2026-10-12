@@ -239,7 +239,7 @@ textarea:disabled {
   background: hsl(var(--surface-shell));
   box-shadow: var(--shadow-shell);
   container: shell / inline-size;
-  animation: surface-in 200ms var(--ease-out) both;
+  /* Keep the editor stable when input mode switches from keyboard to pointer. */
 }
 
 .popup-surface {
@@ -260,7 +260,6 @@ textarea:disabled {
   border: 0;
   border-radius: 0;
   box-shadow: none;
-  /* Keep geometry immediate; profile content provides transition feedback. */
 }
 
 .popup-surface .quick-bar {
