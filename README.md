@@ -41,6 +41,8 @@ bun install --frozen-lockfile
 
 项目统一使用 Bun 管理依赖和执行脚本，请不要使用 pnpm、npm 或 Yarn，以免生成额外锁文件或改写 `node_modules/` 的链接布局。首次拉取项目、依赖目录损坏或切换运行环境后，重新执行上述命令。
 
+类型检查使用 TypeScript 7（`@typescript/native` 别名）和 `svelte-check --tsgo`。按 [svelte-check 的兼容要求](https://github.com/sveltejs/language-tools/tree/master/packages/svelte-check#typescript-7-supports)，`typescript` 依赖暂时保留在 6.x，供 Svelte 工具使用编译器 API；升级依赖时需保留这两个版本。
+
 ## 常用命令
 
 ```bash
