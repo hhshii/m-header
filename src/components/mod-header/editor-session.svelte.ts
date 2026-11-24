@@ -18,6 +18,7 @@ import {
 import type { HeaderGroup, HeaderState } from '@/lib/types';
 import { validateHeaderState } from '@/lib/validation';
 import { resolveTabIdsByGroup } from '@/lib/browser-scope';
+import { resolveRegexFiltersByGroup } from '@/lib/regex-filters';
 import { isStateReadyToApply } from './editor-utils';
 
 type History = { past: HeaderState[]; future: HeaderState[] };
@@ -228,12 +229,18 @@ export class EditorSession {
 
   async refreshRules(): Promise<void> {
     const generation = ++this.previewGeneration;
-    const tabIdsByGroup =
+    const [tabIdsByGroup, regexFiltersByGroup] = await Promise.all([
       typeof chrome !== 'undefined' && chrome.tabs?.query
-        ? await resolveTabIdsByGroup(this.state, (query) => chrome.tabs.query(query))
-        : undefined;
+        ? resolveTabIdsByGroup(this.state, (query) => chrome.tabs.query(query))
+        : Promise.resolve(undefined),
+      typeof chrome !== 'undefined' && chrome.declarativeNetRequest?.isRegexSupported
+        ? resolveRegexFiltersByGroup(this.state, (options) =>
+            chrome.declarativeNetRequest.isRegexSupported(options),
+          )
+        : Promise.resolve(undefined),
+    ]);
     if (generation !== this.previewGeneration || !this.activeGroup) return;
-    const context = { tabIdsByGroup, now: this.clockNow };
+    const context = { tabIdsByGroup, regexFiltersByGroup, now: this.clockNow };
     this.compiledRules = compileDynamicRules(this.state, context);
     this.activeRules = compileDynamicRules(
       { activeGroupId: this.activeGroup.id, groups: [this.activeGroup] },

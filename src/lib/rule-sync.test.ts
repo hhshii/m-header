@@ -79,6 +79,39 @@ describe('createRuleSynchronizer', () => {
     });
     expect(updateSessionRules.mock.calls[0][0].addRules[0].condition.tabIds).toEqual([42]);
   });
+
+  it('applies resolved regex chunks from resolveContext and updates the badge count', async () => {
+    const state = createState('X-Regex');
+    state.groups[0].filters = [
+      { id: 'f1', enabled: true, pattern: '^https://a\\.example/', matchType: 'regex' },
+      { id: 'f2', enabled: true, pattern: '^https://b\\.example/', matchType: 'regex' },
+      { id: 'f3', enabled: true, pattern: '^https://c\\.example/', matchType: 'regex' },
+    ];
+    const updateDynamicRules = vi.fn().mockResolvedValue(undefined);
+    const setBadgeText = vi.fn().mockResolvedValue(undefined);
+    const synchronize = createRuleSynchronizer({
+      loadState: vi.fn().mockResolvedValue(state),
+      getDynamicRules: vi.fn().mockResolvedValue([]),
+      updateDynamicRules,
+      setBadgeText,
+      setBadgeBackgroundColor: vi.fn().mockResolvedValue(undefined),
+      resolveContext: async () => ({
+        regexFiltersByGroup: {
+          g1: ['(?:^https://a\\.example/)|(?:^https://b\\.example/)', '^https://c\\.example/'],
+        },
+      }),
+    });
+
+    const result = await synchronize();
+
+    expect(result.ruleCount).toBe(2);
+    expect(setBadgeText).toHaveBeenCalledWith({ text: '2' });
+    expect(
+      updateDynamicRules.mock.calls[0][0].addRules.map(
+        (rule: chrome.declarativeNetRequest.Rule) => rule.condition.regexFilter,
+      ),
+    ).toEqual(['(?:^https://a\\.example/)|(?:^https://b\\.example/)', '^https://c\\.example/']);
+  });
 });
 
 function createState(headerName: string): HeaderState {

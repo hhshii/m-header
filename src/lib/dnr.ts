@@ -7,6 +7,7 @@ import type {
   UrlRedirect,
 } from './types';
 import { resolveDynamicValues, type DynamicValueContext } from './dynamic-values';
+import { combineRegexPatterns, isRegexFilterTarget } from './regex-filters';
 
 type HeaderTarget = 'request' | 'response';
 
@@ -18,6 +19,7 @@ type CompiledFilterTarget = {
 export type RuleCompilationContext = DynamicValueContext & {
   now?: number;
   tabIdsByGroup?: Record<string, number[]>;
+  regexFiltersByGroup?: Record<string, string[]>;
 };
 
 const REQUEST_APPEND_HEADERS = new Set([
@@ -60,7 +62,7 @@ export function compileDynamicRules(
     const baseCondition = buildBaseCondition(group, context.tabIdsByGroup?.[group.id]);
     if (!baseCondition) return;
 
-    const filters = buildFilterTargets(group.filters);
+    const filters = buildFilterTargets(group.filters, context.regexFiltersByGroup?.[group.id]);
     const targets = filters.length > 0 ? filters : [undefined];
     const requestHeaders = [
       ...group.requestHeaders.map((header) => resolveHeaderValues(header, context)),
@@ -245,19 +247,26 @@ function isUsableFilter(filter: UrlFilter): boolean {
   return filter.enabled && filter.pattern.trim().length > 0;
 }
 
-function buildFilterTargets(filters: UrlFilter[]): CompiledFilterTarget[] {
+function buildFilterTargets(
+  filters: UrlFilter[],
+  resolvedRegexPatterns?: string[],
+): CompiledFilterTarget[] {
   const usableFilters = filters
     .filter(isUsableFilter)
     .map((filter) => compileFilterTarget(filter.pattern, filter.matchType));
-  const regexPatterns = [
-    ...new Set(
-      usableFilters.filter((filter) => filter.kind === 'regex').map((filter) => filter.pattern),
-    ),
-  ];
-  const combinedRegex =
-    regexPatterns.length === 1
-      ? regexPatterns[0]
-      : regexPatterns.map((pattern) => `(${pattern})`).join('|');
+  const regexPatterns =
+    resolvedRegexPatterns && resolvedRegexPatterns.length > 0
+      ? resolvedRegexPatterns
+      : (() => {
+          const unique = [
+            ...new Set(
+              usableFilters
+                .filter((filter) => filter.kind === 'regex')
+                .map((filter) => filter.pattern),
+            ),
+          ];
+          return unique.length > 0 ? [combineRegexPatterns(unique)] : [];
+        })();
   const seenUrlFilters = new Set<string>();
   let addedRegex = false;
 
@@ -265,7 +274,7 @@ function buildFilterTargets(filters: UrlFilter[]): CompiledFilterTarget[] {
     if (filter.kind === 'regex') {
       if (addedRegex) return [];
       addedRegex = true;
-      return [{ kind: 'regex', pattern: combinedRegex }];
+      return regexPatterns.map((pattern) => ({ kind: 'regex' as const, pattern }));
     }
 
     if (seenUrlFilters.has(filter.pattern)) return [];
@@ -338,17 +347,13 @@ function applyFilterCondition(
   condition.urlFilter = filter.pattern;
 }
 
-function isRegexPattern(pattern: string): boolean {
-  return pattern.startsWith('^');
-}
-
 function compileFilterTarget(
   pattern: string,
   matchType?: UrlFilter['matchType'],
 ): CompiledFilterTarget {
   const normalized = pattern.trim();
   return {
-    kind: matchType === 'regex' || (!matchType && isRegexPattern(normalized)) ? 'regex' : 'url',
+    kind: isRegexFilterTarget(normalized, matchType) ? 'regex' : 'url',
     pattern: normalized,
   };
 }

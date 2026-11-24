@@ -9,6 +9,7 @@ import {
 } from './lib/storage';
 import { createRuleSynchronizer } from './lib/rule-sync';
 import { resolveTabIdsByGroup } from './lib/browser-scope';
+import { resolveRegexFiltersByGroup, validateChromeRegexes } from './lib/regex-filters';
 import { validateHeaderState } from './lib/validation';
 import type { HeaderState, SaveResult } from './lib/types';
 
@@ -24,9 +25,15 @@ const refreshDynamicRules = createRuleSynchronizer({
   updateSessionRules: (options) => chrome.declarativeNetRequest.updateSessionRules(options),
   setBadgeText: (details) => chrome.action.setBadgeText(details),
   setBadgeBackgroundColor: (details) => chrome.action.setBadgeBackgroundColor(details),
-  resolveContext: async (state) => ({
-    tabIdsByGroup: await resolveTabIdsByGroup(state, (query) => chrome.tabs.query(query)),
-  }),
+  resolveContext: async (state) => {
+    const [tabIdsByGroup, regexFiltersByGroup] = await Promise.all([
+      resolveTabIdsByGroup(state, (query) => chrome.tabs.query(query)),
+      resolveRegexFiltersByGroup(state, (options) =>
+        chrome.declarativeNetRequest.isRegexSupported(options),
+      ),
+    ]);
+    return { tabIdsByGroup, regexFiltersByGroup };
+  },
 });
 
 const promoteHeaderDraft = createDraftPromoter({
@@ -110,35 +117,15 @@ async function applyStateNow(state?: HeaderState): Promise<SaveResult> {
   if (issue) {
     return { ok: false, ruleCount: 0, error: issue.message };
   }
-  const regexIssue = await validateChromeRegexes(nextState);
+  const regexIssue = await validateChromeRegexes(nextState, (options) =>
+    chrome.declarativeNetRequest.isRegexSupported(options),
+  );
   if (regexIssue) return { ok: false, ruleCount: 0, error: regexIssue };
 
   const result = await refreshDynamicRules(nextState);
   lastAppliedFingerprint = JSON.stringify(nextState);
   await scheduleAutoOff(nextState);
   return result;
-}
-
-async function validateChromeRegexes(state: HeaderState): Promise<string | undefined> {
-  const patterns = state.groups.flatMap((group) => [
-    ...group.filters
-      .filter((filter) => filter.enabled && filter.matchType === 'regex')
-      .map((filter) => ({ pattern: filter.pattern, item: 'URL filter' })),
-    ...group.redirects
-      .filter((redirect) => redirect.enabled && redirect.sourceType === 'regex')
-      .map((redirect) => ({ pattern: redirect.sourcePattern || '', item: 'redirect' })),
-  ]);
-
-  for (const { pattern, item } of patterns) {
-    const result = await chrome.declarativeNetRequest.isRegexSupported({
-      regex: pattern,
-      isCaseSensitive: false,
-    });
-    if (!result.isSupported) {
-      return `${item} regex is not supported by Chrome: ${result.reason || 'unsupported RE2 syntax'}`;
-    }
-  }
-  return undefined;
 }
 
 async function refreshAndSchedule() {

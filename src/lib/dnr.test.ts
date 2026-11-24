@@ -76,10 +76,48 @@ describe('compileDynamicRules', () => {
 
     expect(rules).toHaveLength(1);
     expect(rules[0].condition.regexFilter).toBe(
-      '(^https://example\\.com/)|(^https://example\\.com/api/)',
+      '(?:^https://example\\.com/)|(?:^https://example\\.com/api/)',
     );
     expect(rules[0].action.requestHeaders).toEqual([
       { header: 'cookie', operation: 'append', value: 'debug=true' },
+    ]);
+  });
+
+  it('expands resolved regex filter chunks into separate DNR rules when provided', () => {
+    const state: HeaderState = {
+      activeGroupId: 'g1',
+      groups: [
+        createGroup({
+          requestHeaders: [
+            {
+              id: 'h1',
+              enabled: true,
+              name: 'X-Env',
+              value: 'staging',
+              operation: 'set',
+            },
+          ],
+          filters: [
+            { id: 'f1', enabled: true, pattern: '^https://a\\.example/', matchType: 'regex' },
+            { id: 'f2', enabled: true, pattern: 'api.example.com', matchType: 'contains' },
+            { id: 'f3', enabled: true, pattern: '^https://b\\.example/', matchType: 'regex' },
+            { id: 'f4', enabled: true, pattern: '^https://c\\.example/', matchType: 'regex' },
+          ],
+        }),
+      ],
+    };
+
+    const rules = compileDynamicRules(state, {
+      regexFiltersByGroup: {
+        g1: ['(?:^https://a\\.example/)|(?:^https://b\\.example/)', '^https://c\\.example/'],
+      },
+    });
+
+    expect(rules).toHaveLength(3);
+    expect(rules.map((rule) => rule.condition.regexFilter ?? rule.condition.urlFilter)).toEqual([
+      '(?:^https://a\\.example/)|(?:^https://b\\.example/)',
+      '^https://c\\.example/',
+      'api.example.com',
     ]);
   });
 

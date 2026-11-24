@@ -11,7 +11,7 @@ export function hostToUrlRegex(host: string): string {
   if (!normalized) return '';
 
   const escapedHost = normalized.split('.').map(escapeRegex).join('\\.');
-  return `^https?://([^/]+\\.)?${escapedHost}(:[0-9]+)?(/|$)`;
+  return `^https?://(?:[^/]+\\.)?${escapedHost}(?::[0-9]+)?(?:/|$)`;
 }
 
 async function getCurrentTabHost(): Promise<string> {
