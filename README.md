@@ -55,6 +55,9 @@ bun run dev:ext
 # 生产构建扩展到 dist/
 bun run build
 
+# 将已构建的 dist/ 打包为 ghc-<version>.zip（会校验 package.json 与 manifest.json 版本一致）
+bun run pack
+
 # 打开一个独立 Chrome Profile，并自动加载 dist/ 中的扩展
 bun run chrome:ext
 
@@ -178,6 +181,36 @@ bun run build
 - 动态规则数量和 DNR 支持范围由 Chrome 限制。对规则编译逻辑的修改应补充 `src/lib/dnr.test.ts` 或 `src/lib/rule-sync.test.ts` 测试。
 - 新增可保存的配置字段时，同时检查 `src/lib/types.ts`、默认状态、校验、导入导出、存储归一化和 DNR 编译路径，避免出现“界面可编辑但后台不生效”。
 - `dist/`、`node_modules/` 和 `.chrome-profile/` 都是本地生成内容，已被 `.gitignore` 排除，不应提交。
+
+## 自动发布（Chrome Web Store & GitHub Release）
+
+仓库内置了 `.github/workflows/release.yml`，基于 Chrome Web Store API v2（见 `scripts/publish-cws.mjs`）自动完成校验、测试、构建、打包、上传提审与 GitHub Release 创建。
+
+### 一次性配置 GitHub Secrets
+
+在 GitHub 仓库的 **Settings → Secrets and variables → Actions** 中添加以下 5 个 Secret：
+
+| Secret 名称         | 说明                                                                    |
+| ------------------- | ----------------------------------------------------------------------- |
+| `CWS_PUBLISHER_ID`  | Chrome Web Store 开发者后台 → Account 页面中的 Publisher ID             |
+| `CWS_EXTENSION_ID`  | 扩展的 32 位商店 ID（首次上架需先在开发者后台手工创建并上传一次初始包） |
+| `CWS_CLIENT_ID`     | Google Cloud OAuth 2.0 Client ID（需开启 Chrome Web Store API）         |
+| `CWS_CLIENT_SECRET` | 对应的 OAuth 2.0 Client Secret                                          |
+| `CWS_REFRESH_TOKEN` | 具备 `https://www.googleapis.com/auth/chromewebstore` 权限的刷新令牌    |
+
+> 注意：Google Cloud 项目的 OAuth 同意屏幕需发布为 **In Production**，否则 Testing 状态下的 Refresh Token 会在 7 天后过期。
+
+### 触发发布
+
+1. 同步更新 `package.json` 和 `public/manifest.json` 中的 `version` 并提交到 `main`。
+2. 推送对应的版本 tag（需与版本号一致）：
+
+   ```bash
+   git tag v0.3.3
+   git push origin v0.3.3
+   ```
+
+3. 也可以在 GitHub Actions 的 **Release** 页面手动点击 **Run workflow**，选择 `publish`（上传并提审发布）、`staged`（审核通过后手动放量）、`upload-only`（仅上传草稿）或 `github-only`（仅打包构建产物，跳过商店上传）。
 
 ## 排错速查
 

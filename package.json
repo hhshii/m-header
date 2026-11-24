@@ -10,6 +10,7 @@
     "debug:ext": "bun run build && bun run chrome:ext",
     "icons": "bun scripts/generate-icons.mjs",
     "build": "vp build",
+    "pack": "node scripts/pack-extension.mjs",
     "check": "vp check && svelte-check --tsconfig ./tsconfig.json --tsgo",
     "test": "vp test --run"
   },

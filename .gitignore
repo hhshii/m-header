@@ -4,6 +4,7 @@ dist/
 .chrome-profile/
 .svelte-check/
 .DS_Store
+ghc-*.zip
 
 # Local editor history and design verification notes
 .history/
