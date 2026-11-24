@@ -66,5 +66,7 @@ function isSameDraft(left: HeaderDraft | undefined, right: HeaderDraft): boolean
 
 function toErrorMessage(error: unknown): string {
   if (error instanceof Error && error.message.trim()) return error.message;
-  return String(error || 'Unknown storage error');
+  if (typeof error === 'string' && error.trim()) return error;
+  if (typeof error === 'number' || typeof error === 'boolean') return String(error);
+  return 'Unknown storage error';
 }

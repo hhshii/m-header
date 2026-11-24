@@ -148,5 +148,5 @@ async function scheduleAutoOff(state: HeaderState) {
     .filter((group) => group.enabled && group.autoOffAt && group.autoOffAt > now)
     .map((group) => group.autoOffAt as number)
     .sort((left, right) => left - right)[0];
-  if (next) chrome.alarms.create(AUTO_OFF_ALARM, { when: next });
+  if (next) await chrome.alarms.create(AUTO_OFF_ALARM, { when: next });
 }

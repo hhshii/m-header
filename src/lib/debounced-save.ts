@@ -152,5 +152,6 @@ export function createDebouncedSaver<T>({
 function toErrorMessage(error: unknown): string {
   if (error instanceof Error && error.message.trim()) return error.message;
   if (typeof error === 'string' && error.trim()) return error;
-  return String(error || 'Unknown save error');
+  if (typeof error === 'number' || typeof error === 'boolean') return String(error);
+  return 'Unknown save error';
 }

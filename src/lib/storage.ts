@@ -344,10 +344,10 @@ function normalizeHeaders(value: unknown, groupIndex: number, scope: 'request' |
         : 'set';
 
     return {
-      id: String(candidate.id || `${scope}-header-${groupIndex + 1}-${headerIndex + 1}`),
+      id: toText(candidate.id, `${scope}-header-${groupIndex + 1}-${headerIndex + 1}`),
       enabled: candidate.enabled !== false,
-      name: String(candidate.name || ''),
-      value: String(candidate.value || ''),
+      name: toText(candidate.name),
+      value: toText(candidate.value),
       operation,
       ...(candidate.allowEmptyValue === true ? { allowEmptyValue: true } : {}),
     };
@@ -473,7 +473,15 @@ function normalizeSaveResult(value: unknown): SaveResult {
   };
 }
 
+function toText(value: unknown, fallback = ''): string {
+  if (typeof value === 'string') return value || fallback;
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value);
+  return fallback;
+}
+
 function toErrorMessage(error: unknown): string {
   if (error instanceof Error && error.message.trim()) return error.message;
-  return String(error || 'Unknown storage error');
+  if (typeof error === 'string' && error.trim()) return error;
+  if (typeof error === 'number' || typeof error === 'boolean') return String(error);
+  return 'Unknown storage error';
 }

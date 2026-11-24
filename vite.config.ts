@@ -32,6 +32,9 @@ export default defineConfig({
   },
   lint: {
     ignorePatterns: ['dist/**', 'node_modules/**', '.agents/**', '.history/**'],
+    options: {
+      typeAware: true,
+    },
   },
   fmt: {
     ignorePatterns: ['dist/**', 'node_modules/**', '.agents/**', '.history/**'],

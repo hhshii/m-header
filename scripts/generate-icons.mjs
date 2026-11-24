@@ -45,8 +45,8 @@ const SIGNAL_PIXELS = [
 
 const pixels = [];
 for (const [rowIndex, row] of GLYPH_ROWS.entries()) {
-  for (const [x, value] of [...row].entries()) {
-    if (value === '1') pixels.push([x, rowIndex + 3, x < 5 ? 0 : x < 10 ? 1 : 2]);
+  for (let x = 0; x < row.length; x += 1) {
+    if (row[x] === '1') pixels.push([x, rowIndex + 3, x < 5 ? 0 : x < 10 ? 1 : 2]);
   }
 }
 pixels.push(...SIGNAL_PIXELS);

@@ -5,7 +5,7 @@ Guidance for AI coding agents working in `m-header` (**GHC — Global Header Con
 ## Package Manager & Toolchain
 
 - **Use Bun exclusively** (`bun install --frozen-lockfile`, `bun run ...`). Do not run `npm`, `pnpm`, or `yarn` to avoid conflicting lockfiles or `node_modules` layouts.
-- **TypeScript 6 + 7 split**: Type checking uses TypeScript 7 via `@typescript/native` (`svelte-check --tsconfig ./tsconfig.json --tsgo`), while `typescript` stays on `~6.0.3` for `svelte-check` compiler API compatibility. Keep both when upgrading dependencies.
+- **TypeScript 6 + 7 split & `tsrs`**: Full Svelte + TS type checking uses TypeScript 7 via `@typescript/native` (`svelte-check --tsconfig ./tsconfig.json --tsgo`), while `typescript` stays on `~6.0.3` for `svelte-check` compiler API compatibility. Type-aware linting in `vp check` (`lint.options.typeAware: true`) is powered by `tsrs` (`tsrs-lint` bundled with `vite-plus`); keep `lint.options.typeCheck` off because `tsrs` does not run `svelte2tsx`. Keep both TypeScript versions when upgrading dependencies.
 - Never commit generated artifacts (`dist/`, `ghc-*.zip`, `.chrome-profile/`).
 
 ## Key Paths
