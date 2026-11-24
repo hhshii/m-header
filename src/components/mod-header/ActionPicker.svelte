@@ -5,7 +5,7 @@
   import { Button } from '@/components/ui/button/index.js';
 
   type Action = { title: string; description: string; icon: typeof ScrollText; run: () => void };
-  let { mode, onmode, onclose, mods, filters, restoreFocus }: { mode: 'mods' | 'filters'; onmode: (mode: 'mods' | 'filters') => void; onclose: () => void; mods: Action[]; filters: Action[]; restoreFocus?: HTMLElement | null } = $props();
+  let { mode, onmode, onclose, mods, filters }: { mode: 'mods' | 'filters'; onmode: (mode: 'mods' | 'filters') => void; onclose: () => void; mods: Action[]; filters: Action[] } = $props();
 </script>
 
 <Dialog.Root open={true} onOpenChange={(open) => { if (!open) onclose(); }}>

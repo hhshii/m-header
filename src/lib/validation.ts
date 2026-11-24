@@ -22,7 +22,7 @@ export function validateHeaderState(state: HeaderState): ValidationIssue[] {
       if (!header.enabled) continue;
       if (!HEADER_NAME.test(header.name.trim())) {
         issues.push(issue(group.id, header.id, 'Use a valid HTTP header name.'));
-      } else if (header.operation !== 'remove' && !header.value.length && !header.allowEmptyValue) {
+      } else if (header.operation !== 'remove' && !header.value.trim() && !header.allowEmptyValue) {
         issues.push(issue(group.id, header.id, 'Enter a value or enable empty value.'));
       }
     }

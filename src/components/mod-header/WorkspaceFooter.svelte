@@ -11,8 +11,21 @@
 
   let { session, onmod, onfilter }: { session: EditorSession; onmod: () => void; onfilter: () => void } = $props();
   async function readFile(event: Event) {
-    const file = (event.currentTarget as HTMLInputElement).files?.[0];
-    if (file) session.transferText = await file.text();
+    const input = event.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file) return;
+    session.transferText = await file.text();
+    session.transferMessage = `Loaded ${file.name}`;
+    input.value = '';
+  }
+
+  async function copyExport() {
+    try {
+      await navigator.clipboard.writeText(session.transferText);
+      session.transferMessage = 'Copied to clipboard';
+    } catch {
+      session.transferMessage = 'Copy failed';
+    }
   }
 </script>
 
@@ -37,7 +50,7 @@
             <label class="file-button"><Input type="file" accept="application/json,.json" onchange={readFile} /><Upload size={14} />File</label>
             <Button kind="primary" dataTestid="apply-local-import" onclick={() => session.applyImport()}><Check size={14} />Apply</Button>
           {:else if session.transferMode === 'export'}
-            <Button kind="ghost" icon ariaLabel="Copy export JSON" onclick={() => void navigator.clipboard.writeText(session.transferText)}><Clipboard size={15} /></Button>
+            <Button kind="ghost" icon ariaLabel="Copy export JSON" onclick={() => void copyExport()}><Clipboard size={15} /></Button>
             <Button kind="ghost" icon ariaLabel="Download export JSON" onclick={() => downloadJson(session.transferText)}><Download size={15} /></Button>
           {/if}
           <Button kind="ghost" icon ariaLabel="Close data panel" onclick={() => session.transferMode = 'idle'}><X size={16} /></Button>

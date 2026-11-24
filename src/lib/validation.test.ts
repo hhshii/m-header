@@ -46,4 +46,36 @@ describe('validateHeaderState', () => {
       expect.arrayContaining(['h1', 'f1', 'd1', 'r1']),
     );
   });
+
+  it('rejects whitespace-only header values unless allowEmptyValue is enabled', () => {
+    const state: HeaderState = {
+      activeGroupId: 'g1',
+      groups: [
+        {
+          id: 'g1',
+          name: 'Profile',
+          enabled: true,
+          requestHeaders: [
+            { id: 'h-blank', enabled: true, name: 'X-Blank', value: '   ', operation: 'set' },
+            {
+              id: 'h-allowed',
+              enabled: true,
+              name: 'X-Allowed',
+              value: '   ',
+              operation: 'set',
+              allowEmptyValue: true,
+            },
+          ],
+          responseHeaders: [],
+          filters: [],
+          redirects: [],
+          resourceTypes: DEFAULT_RESOURCE_TYPES,
+        },
+      ],
+    };
+
+    const issues = validateHeaderState(state);
+
+    expect(issues.map((issue) => issue.itemId)).toEqual(['h-blank']);
+  });
 });

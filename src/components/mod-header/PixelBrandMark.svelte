@@ -24,6 +24,7 @@
 
   let fallbackCanvas = $state<HTMLCanvasElement>();
   let canvas = $state<HTMLCanvasElement>();
+  let fallbackReady = $state(false);
   let hovering = false;
   let pressing = false;
   let pointerX = 0;
@@ -34,6 +35,7 @@
   let clickX = 0;
   let clickY = 0;
   let clickStartedAt = -Infinity;
+  let wakeDraw: (() => void) | undefined;
   const pixels = buildPixels();
 
   onMount(() => {
@@ -53,6 +55,7 @@
     const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
 
     const draw = (now: number) => {
+      animationFrame = 0;
       if (stopped || (!renderer && !fallbackRenderer)) return;
       const elapsed = now - clickStartedAt;
       const click = elapsed >= 0 && elapsed < CLICK_DURATION ? elapsed / CLICK_DURATION : 0;
@@ -76,10 +79,35 @@
         clickY,
         press: visualPress,
       };
-      fallbackRenderer?.render(now / 1000, state, dark);
-      renderer?.render(now / 1000, state, dark);
-      if (!reducedMotion.matches || hovering || click > 0) animationFrame = requestAnimationFrame(draw);
+      if (renderer) {
+        renderer.render(now / 1000, state, dark);
+        if (!fallbackReady) fallbackReady = true;
+      } else {
+        fallbackRenderer?.render(now / 1000, state, dark);
+      }
+      const settling =
+        visualHover > 0.005 ||
+        visualPress > 0.005 ||
+        Math.abs(visualVelocityX) > 0.005 ||
+        Math.abs(visualVelocityY) > 0.005;
+      if (!reducedMotion.matches || hovering || pressing || click > 0 || settling) {
+        animationFrame = requestAnimationFrame(draw);
+      }
     };
+
+    const scheduleDraw = () => {
+      if (stopped || animationFrame) return;
+      animationFrame = requestAnimationFrame(draw);
+    };
+    wakeDraw = scheduleDraw;
+
+    const themeObserver = new MutationObserver(() => scheduleDraw());
+    themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme'],
+    });
+    const handleReducedMotionChange = () => scheduleDraw();
+    reducedMotion.addEventListener('change', handleReducedMotionChange);
 
     const start = async () => {
       resizeCanvas(target);
@@ -106,7 +134,10 @@
     void start();
     return () => {
       stopped = true;
+      wakeDraw = undefined;
       cancelAnimationFrame(animationFrame);
+      themeObserver.disconnect();
+      reducedMotion.removeEventListener('change', handleReducedMotionChange);
       renderer?.destroy();
       fallbackRenderer?.destroy();
     };
@@ -128,11 +159,13 @@
 
   function handlePointerMove(event: PointerEvent) {
     updatePointer(event, true);
+    wakeDraw?.();
   }
 
   function handlePointerEnter(event: PointerEvent) {
     updatePointer(event, false);
     hovering = true;
+    wakeDraw?.();
   }
 
   function handlePointerDown(event: PointerEvent) {
@@ -142,6 +175,7 @@
     pressing = true;
     const target = event.currentTarget;
     if (target instanceof HTMLButtonElement) target.setPointerCapture(event.pointerId);
+    wakeDraw?.();
   }
 
   function handlePointerRelease(event: PointerEvent) {
@@ -150,6 +184,7 @@
     if (target instanceof HTMLButtonElement && target.hasPointerCapture(event.pointerId)) {
       target.releasePointerCapture(event.pointerId);
     }
+    wakeDraw?.();
   }
 
   function handlePointerLeave() {
@@ -158,6 +193,7 @@
     pointerVelocityX = 0;
     pointerVelocityY = 0;
     lastPointerTime = 0;
+    wakeDraw?.();
   }
 
   function animate(event: MouseEvent) {
@@ -170,6 +206,7 @@
     }
     clickStartedAt = performance.now();
     pressing = false;
+    wakeDraw?.();
   }
 
   function createStillState(): MotionState {
@@ -400,14 +437,23 @@
       layout: pipeline.getBindGroupLayout(0),
       entries: [{ binding: 0, resource: { buffer: uniformBuffer } }],
     });
+    const uniformData = new Float32Array(12);
 
     return {
       render(time, state, dark) {
-        device.queue.writeBuffer(uniformBuffer, 0, new Float32Array([
-          time, state.hover, state.click, dark ? 1 : 0,
-          state.pointerX, state.pointerY, state.velocityX, state.velocityY,
-          state.clickX, state.clickY, state.press, 0,
-        ]));
+        uniformData[0] = time;
+        uniformData[1] = state.hover;
+        uniformData[2] = state.click;
+        uniformData[3] = dark ? 1 : 0;
+        uniformData[4] = state.pointerX;
+        uniformData[5] = state.pointerY;
+        uniformData[6] = state.velocityX;
+        uniformData[7] = state.velocityY;
+        uniformData[8] = state.clickX;
+        uniformData[9] = state.clickY;
+        uniformData[10] = state.press;
+        uniformData[11] = 0;
+        device.queue.writeBuffer(uniformBuffer, 0, uniformData);
         const encoder = device.createCommandEncoder();
         const pass = encoder.beginRenderPass({
           colorAttachments: [{
@@ -535,7 +581,7 @@
   onpointercancel={handlePointerRelease}
   onclick={animate}
 >
-  <canvas class="pixel-brand-fallback" bind:this={fallbackCanvas} aria-hidden="true"></canvas>
+  <canvas class="pixel-brand-fallback" class:hidden={fallbackReady} bind:this={fallbackCanvas} aria-hidden="true"></canvas>
   <canvas bind:this={canvas} aria-hidden="true"></canvas>
   <span class="pixel-brand-glow" aria-hidden="true"></span>
 </Button>

@@ -102,10 +102,31 @@
   onMount(() => {
     void session.initialize();
     const motionRoot = document.documentElement;
-    const pointerMotion = () => { motionRoot.dataset.inputMode = 'pointer'; };
-    const keyboardMotion = () => { motionRoot.dataset.inputMode = 'keyboard'; };
-    motionRoot.dataset.inputMode = 'keyboard';
+    const isEditableTarget = (target: EventTarget | null) =>
+      target instanceof HTMLInputElement ||
+      target instanceof HTMLTextAreaElement ||
+      (target instanceof HTMLElement && target.isContentEditable);
+    const pointerMotion = () => {
+      if (motionRoot.dataset.inputMode !== 'pointer') motionRoot.dataset.inputMode = 'pointer';
+    };
+    const keyboardMotion = (event: KeyboardEvent) => {
+      if (event.metaKey || event.ctrlKey || event.altKey) return;
+      if (isEditableTarget(event.target) && event.key !== 'Tab' && event.key !== 'Escape') return;
+      if (
+        event.key === 'Tab' ||
+        event.key === 'Escape' ||
+        event.key === 'Enter' ||
+        event.key === ' ' ||
+        event.key === 'Home' ||
+        event.key === 'End' ||
+        event.key.startsWith('Arrow')
+      ) {
+        motionRoot.dataset.inputMode = 'keyboard';
+      }
+    };
+    motionRoot.dataset.inputMode = 'pointer';
     document.addEventListener('pointerdown', pointerMotion, true);
+    document.addEventListener('pointermove', pointerMotion, { capture: true, passive: true });
     document.addEventListener('keydown', keyboardMotion, true);
     const flush = () => session.flush();
     const visibility = () => { if (document.visibilityState === 'hidden') flush(); };
@@ -144,6 +165,7 @@
     document.addEventListener('visibilitychange', visibility);
     return () => {
       document.removeEventListener('pointerdown', pointerMotion, true);
+      document.removeEventListener('pointermove', pointerMotion, true);
       document.removeEventListener('keydown', keyboardMotion, true);
       delete motionRoot.dataset.inputMode;
       window.removeEventListener('pagehide', flush);
@@ -214,6 +236,12 @@
     const groupId = group.id;
     try {
       const pattern = await getCurrentHostRegex();
+      if (!pattern) {
+        session.actionError = 'Current tab does not have an HTTP(S) hostname.';
+        closePicker();
+        return;
+      }
+      session.actionError = '';
       session.updateGroup(groupId, (value) => ({ ...value, filters: [...value.filters, createFilter(pattern)] }));
     } catch (error) {
       session.actionError = error instanceof Error ? error.message : String(error);
@@ -351,7 +379,7 @@
               <Empty.Root class="empty-state"><Empty.Header><Empty.Media variant="icon"><Braces size={24} /></Empty.Media><Empty.Title>No rules in this profile</Empty.Title><Empty.Description>Add a modification, then narrow it with filters when you need precise control.</Empty.Description></Empty.Header><Empty.Content><div class="flex gap-2"><Button kind="primary" onclick={() => openPicker('mods')}><ListPlus size={15} />Add modification</Button><Button kind="secondary" onclick={() => openPicker('filters')}><Filter size={15} />Add filter</Button></div><small>Changes save automatically</small></Empty.Content></Empty.Root>
             {/if}
             <div class="rule-list">
-              {#if group.requestHeaders.length}<RuleSection title="Request headers" enabled={group.requestHeaders.some((item) => item.enabled)} badge={`${countEnabledHeaderEntries(group.requestHeaders, 'request')} active`} issues={countIssuesFor(group.requestHeaders)} onToggle={(enabled) => session.updateActive((value) => ({ ...value, requestHeaders: value.requestHeaders.map((item) => ({ ...item, enabled })) }))} onAdd={addRequestHeader} onSort={() => session.updateActive((value) => ({ ...value, requestHeaders: sortHeaders(value.requestHeaders) }))} onClear={() => session.updateActive((value) => ({ ...value, requestHeaders: [] }))}><RuleTables kind="headers" {group} {issues} now={session.clockNow} headerTarget="request" onchange={update} onCurrentHost={updateCurrentHost} onerror={(message) => session.actionError = message} /></RuleSection>{/if}
+              {#if group.requestHeaders.length}<RuleSection title="Request headers" enabled={group.requestHeaders.some((item) => item.enabled)} badge={`${countEnabledHeaderEntries(group.requestHeaders, 'request')} active`} issues={countIssuesFor(group.requestHeaders)} onToggle={(enabled) => session.updateActive((value) => ({ ...value, requestHeaders: value.requestHeaders.map((item) => ({ ...item, enabled })) }))} onAdd={addRequestHeader} onSort={() => session.updateActive((value) => ({ ...value, requestHeaders: sortHeaders(value.requestHeaders) }))} onClear={() => session.updateActive((value) => ({ ...value, requestHeaders: [] }))}><RuleTables kind="headers" {group} {issues} now={session.clockNow} headerTarget="request" onchange={update} /></RuleSection>{/if}
               {#if group.responseHeaders.length}<RuleSection title="Response headers" enabled={group.responseHeaders.some((item) => item.enabled)} badge={`${countEnabledHeaderEntries(group.responseHeaders, 'response')} active`} issues={countIssuesFor(group.responseHeaders)} onToggle={(enabled) => session.updateActive((value) => ({ ...value, responseHeaders: value.responseHeaders.map((item) => ({ ...item, enabled })) }))} onAdd={addResponseHeader} onSort={() => session.updateActive((value) => ({ ...value, responseHeaders: sortHeaders(value.responseHeaders) }))} onClear={() => session.updateActive((value) => ({ ...value, responseHeaders: [] }))}><RuleTables kind="headers" {group} {issues} now={session.clockNow} headerTarget="response" onchange={update} /></RuleSection>{/if}
               {#if (group.requestCookies?.length || 0) + (group.responseCookies?.length || 0)}<RuleSection title="Cookies" enabled={[...(group.requestCookies || []), ...(group.responseCookies || [])].some((item) => item.enabled)} badge={`${[...(group.requestCookies || []), ...(group.responseCookies || [])].filter((item) => item.enabled && item.name.trim()).length} active`} issues={countIssuesFor([...(group.requestCookies || []), ...(group.responseCookies || [])])} onToggle={(enabled) => session.updateActive((value) => ({ ...value, requestCookies: (value.requestCookies || []).map((item) => ({ ...item, enabled })), responseCookies: (value.responseCookies || []).map((item) => ({ ...item, enabled })) }))} onAdd={() => addCookie('request')} onSort={() => session.updateActive((value) => ({ ...value, requestCookies: sortBy(value.requestCookies || [], (item) => item.name), responseCookies: sortBy(value.responseCookies || [], (item) => item.name) }))} onClear={() => session.updateActive((value) => ({ ...value, requestCookies: [], responseCookies: [] }))}><RuleTables kind="cookies" {group} {issues} now={session.clockNow} onchange={update} /></RuleSection>{/if}
               {#if group.cspDirectives?.length}<RuleSection title="Content Security Policy" enabled={group.cspDirectives.some((item) => item.enabled)} badge={`${group.cspDirectives.filter((item) => item.enabled && item.name.trim()).length} active`} issues={countIssuesFor(group.cspDirectives)} onToggle={(enabled) => session.updateActive((value) => ({ ...value, cspDirectives: (value.cspDirectives || []).map((item) => ({ ...item, enabled })) }))} onAdd={addCsp} onSort={() => session.updateActive((value) => ({ ...value, cspDirectives: sortBy(value.cspDirectives || [], (item) => item.name) }))} onClear={() => session.updateActive((value) => ({ ...value, cspDirectives: [] }))}><RuleTables kind="csp" {group} {issues} now={session.clockNow} onchange={update} /></RuleSection>{/if}
@@ -369,5 +397,5 @@
       {/if}
     </section>
   </div>
-  {#if session.actionPickerMode}<ActionPicker mode={session.actionPickerMode} onmode={(mode) => session.actionPickerMode = mode} onclose={closePicker} {mods} {filters} restoreFocus={pickerTrigger} />{/if}
+  {#if session.actionPickerMode}<ActionPicker mode={session.actionPickerMode} onmode={(mode) => session.actionPickerMode = mode} onclose={closePicker} {mods} {filters} />{/if}
 </main>

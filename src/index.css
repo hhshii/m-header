@@ -1050,6 +1050,10 @@ body.options-body {
   grid-template-columns: 28px 80px 84px minmax(105px, 0.8fr) minmax(145px, 1.2fr) 28px;
 }
 
+.cookie-row > .attributes-field {
+  grid-column: 2 / -2;
+}
+
 .domain-row {
   grid-template-columns: 28px 92px 88px minmax(150px, 1fr) 28px;
 }
@@ -2118,7 +2122,8 @@ input[type='radio']:focus-visible {
     grid-row: 1;
   }
 
-  .rule-row > .icon-button:last-child {
+  .rule-row > .icon-button:last-of-type,
+  .rule-row > .row-delete {
     grid-column: 3;
     grid-row: 1;
   }
@@ -2175,7 +2180,8 @@ input[type='radio']:focus-visible {
     grid-row: 1;
   }
 
-  .header-row > .icon-button:last-of-type {
+  .header-row > .icon-button:last-of-type,
+  .header-row > .row-delete {
     grid-column: 5;
     grid-row: 1;
   }
@@ -2192,7 +2198,6 @@ input[type='radio']:focus-visible {
     grid-row: 3;
   }
 
-  .filter-row > .value-field,
   .domain-row > .value-field,
   .shortcut-row > .value-field {
     grid-row: 3;
@@ -2202,12 +2207,16 @@ input[type='radio']:focus-visible {
     grid-row: 2;
   }
 
+  .redirect-row > .op-field {
+    grid-row: 1;
+  }
+
   .redirect-row > .source-field {
-    grid-row: 3;
+    grid-row: 2;
   }
 
   .redirect-row > .value-field {
-    grid-row: 4;
+    grid-row: 3;
   }
 
   .cookie-row > .op-field {
@@ -2222,14 +2231,14 @@ input[type='radio']:focus-visible {
     grid-row: 4;
   }
 
-  .filter-row > button:first-of-type {
-    grid-column: 3;
-    grid-row: 2;
+  .cookie-row > .attributes-field {
+    grid-column: 2;
+    grid-row: 5;
   }
 
   .filter-row {
     grid-template-columns: 28px 112px minmax(0, 1fr) 32px 32px;
-    grid-template-rows: 32px;
+    grid-template-rows: 32px auto;
   }
 
   .filter-row > .checkbox {
@@ -2247,14 +2256,20 @@ input[type='radio']:focus-visible {
     grid-row: 1;
   }
 
-  .filter-row > .icon-button:first-of-type {
+  .filter-row > .row-host-action {
     grid-column: 4;
     grid-row: 1;
   }
 
-  .filter-row > .icon-button:last-of-type {
+  .filter-row > .icon-button:last-of-type,
+  .filter-row > .row-delete {
     grid-column: 5;
     grid-row: 1;
+  }
+
+  .filter-row > .row-error {
+    grid-column: 2 / -1;
+    grid-row: 2;
   }
 
   .scope-row > .badge {
@@ -2289,38 +2304,6 @@ input[type='radio']:focus-visible {
   .quick-actions .button-label,
   .quick-actions .sync-control {
     display: none;
-  }
-}
-
-@container workspace (max-width: 410px) {
-  .header-row {
-    grid-template-columns: 28px minmax(0, 1fr) 32px;
-    grid-template-rows: repeat(3, 32px) auto;
-  }
-
-  .header-row > .name-field {
-    grid-column: 2;
-    grid-row: 1;
-  }
-
-  .header-row > .op-field {
-    grid-column: 2;
-    grid-row: 2;
-  }
-
-  .header-row > .value-field {
-    grid-column: 2;
-    grid-row: 3;
-  }
-
-  .header-row > .row-option {
-    grid-column: 2 / -1;
-    grid-row: 4;
-  }
-
-  .header-row > .row-error {
-    grid-column: 2 / -1;
-    grid-row: 5;
   }
 }
 
@@ -2639,6 +2622,37 @@ input[type='radio']:focus-visible {
   grid-row: 2;
   grid-column: 2 / -1;
 }
+@container workspace (max-width: 410px) {
+  .app-shell .header-row {
+    grid-template-columns: 20px minmax(0, 1fr) 24px;
+    grid-template-rows: repeat(3, 32px) auto;
+  }
+  .app-shell .header-row > .name-field {
+    grid-column: 2;
+    grid-row: 1;
+  }
+  .app-shell .header-row > .op-field {
+    grid-column: 2;
+    grid-row: 2;
+  }
+  .app-shell .header-row > .value-field {
+    grid-column: 2;
+    grid-row: 3;
+  }
+  .app-shell .header-row > .row-delete,
+  .app-shell .header-row > .icon-button:last-of-type {
+    grid-column: 3;
+    grid-row: 1;
+  }
+  .app-shell .header-row > .row-option {
+    grid-column: 2 / -1;
+    grid-row: 4;
+  }
+  .app-shell .header-row > .row-error {
+    grid-column: 2 / -1;
+    grid-row: 5;
+  }
+}
 .app-shell .quick-bar {
   padding: 10px 12px;
   background: hsl(var(--surface-canvas));
@@ -2814,10 +2828,11 @@ input[type='radio']:focus-visible {
     opacity var(--popover-duration) var(--ease-out),
     transform var(--popover-duration) var(--ease-out);
 }
-.select-popover[data-starting-style],
-.select-popover[data-ending-style] {
-  opacity: 0;
-  transform: scale(0.97);
+@starting-style {
+  html[data-input-mode='pointer'] .select-popover {
+    opacity: 0;
+    transform: scale(0.97);
+  }
 }
 .select-option {
   transition: none;
@@ -2858,15 +2873,18 @@ html[data-input-mode='pointer']
   :is(.icon-button, .primary-button, .profile-select):active:not(:disabled) {
   transform: scale(0.97);
 }
-html[data-input-mode='keyboard'] *,
-html[data-input-mode='keyboard'] *::before,
-html[data-input-mode='keyboard'] *::after {
-  animation: none !important;
+html[data-input-mode='keyboard']
+  :is(
+    .select-popover,
+    [data-slot='dialog-content'],
+    [data-slot='dialog-overlay'],
+    [data-slot='dropdown-menu-content'],
+    [data-slot='context-menu-content']
+  ) {
   transition: none !important;
-}
-html[data-input-mode='keyboard'] .select-popover {
   opacity: 1;
   transform: none;
+  scale: 1;
 }
 html[data-input-mode='keyboard']
   .app-shell
@@ -2958,13 +2976,16 @@ html[data-input-mode='keyboard']
 [data-slot='context-menu-content'] {
   transform-origin: var(--bits-context-menu-content-transform-origin);
 }
-:is(
-  [data-slot='dialog-content'],
-  [data-slot='dropdown-menu-content'],
-  [data-slot='context-menu-content']
-):is([data-starting-style], [data-ending-style]) {
-  opacity: 0;
-  scale: 0.97;
+@starting-style {
+  html[data-input-mode='pointer']
+    :is(
+      [data-slot='dialog-content'],
+      [data-slot='dropdown-menu-content'],
+      [data-slot='context-menu-content']
+    ) {
+    opacity: 0;
+    scale: 0.97;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   [data-slot='dialog-content'],
@@ -3024,8 +3045,10 @@ html[data-input-mode='keyboard']
   animation: none;
   transition: opacity var(--popover-duration) var(--ease-out);
 }
-[data-slot='dialog-overlay']:is([data-starting-style], [data-ending-style]) {
-  opacity: 0;
+@starting-style {
+  html[data-input-mode='pointer'] [data-slot='dialog-overlay'] {
+    opacity: 0;
+  }
 }
 
 /* Include buttons rendered in portals, not only the app shell wrappers. */
