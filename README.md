@@ -182,35 +182,62 @@ bun run build
 - 新增可保存的配置字段时，同时检查 `src/lib/types.ts`、默认状态、校验、导入导出、存储归一化和 DNR 编译路径，避免出现“界面可编辑但后台不生效”。
 - `dist/`、`node_modules/` 和 `.chrome-profile/` 都是本地生成内容，已被 `.gitignore` 排除，不应提交。
 
-## 自动发布（Chrome Web Store & GitHub Release）
+## 自动发布（无密钥 OIDC + Release Please）
 
-仓库内置了 `.github/workflows/release.yml`，基于 Chrome Web Store API v2（见 `scripts/publish-cws.mjs`）自动完成校验、测试、构建、打包、上传提审与 GitHub Release 创建。
+仓库内置 `.github/workflows/release.yml` 与 `release-please-config.json`，采用 **Release Please + Chrome Web Store API v2 + GitHub OIDC（Workload Identity Federation）**：
 
-### 一次性配置 GitHub Secrets
+- **零长期密钥**：不在 GitHub Secrets 保存任何 Google 私钥、JSON 凭据或 Refresh Token，仅在发布时通过 GitHub OIDC 换取 15 分钟有效的短期 Access Token。
+- **零手工改版本号**：按 Conventional Commits（`feat:` / `fix:`）正常合并代码到 `main` 后，Release Please 自动维护 Release PR（同步更新 `package.json`、`public/manifest.json` 和 `CHANGELOG.md`）；合并该 PR 即自动打 tag、创建 GitHub Release（附带 `ghc-<version>.zip`）并上传提审 Chrome Web Store。
 
-在 GitHub 仓库的 **Settings → Secrets and variables → Actions** 中添加以下 5 个 Secret：
+### 一次性配置（只需配 Variables，无需 Secrets）
 
-| Secret 名称         | 说明                                                                    |
-| ------------------- | ----------------------------------------------------------------------- |
-| `CWS_PUBLISHER_ID`  | Chrome Web Store 开发者后台 → Account 页面中的 Publisher ID             |
-| `CWS_EXTENSION_ID`  | 扩展的 32 位商店 ID（首次上架需先在开发者后台手工创建并上传一次初始包） |
-| `CWS_CLIENT_ID`     | Google Cloud OAuth 2.0 Client ID（需开启 Chrome Web Store API）         |
-| `CWS_CLIENT_SECRET` | 对应的 OAuth 2.0 Client Secret                                          |
-| `CWS_REFRESH_TOKEN` | 具备 `https://www.googleapis.com/auth/chromewebstore` 权限的刷新令牌    |
+1. **开启 GitHub Actions 创建 PR 权限**（供 Release Please 使用）：
+   在仓库 **Settings → Actions → General → Workflow permissions** 勾选 **Allow GitHub Actions to create and approve pull requests**。
 
-> 注意：Google Cloud 项目的 OAuth 同意屏幕需发布为 **In Production**，否则 Testing 状态下的 Refresh Token 会在 7 天后过期。
-
-### 触发发布
-
-1. 同步更新 `package.json` 和 `public/manifest.json` 中的 `version` 并提交到 `main`。
-2. 推送对应的版本 tag（需与版本号一致）：
+2. **在 Google Cloud 配置 OIDC 信任**（替换 `<YOUR_GCP_PROJECT_ID>` 后执行一次）：
 
    ```bash
-   git tag v0.3.3
-   git push origin v0.3.3
+   PROJECT_ID="<YOUR_GCP_PROJECT_ID>"
+   REPO="hhshii/m-header"
+   SA_NAME="cws-publisher"
+   SA_EMAIL="${SA_NAME}@${PROJECT_ID}.iam.gserviceaccount.com"
+
+   gcloud config set project "$PROJECT_ID"
+   gcloud services enable chromewebstore.googleapis.com iamcredentials.googleapis.com
+   gcloud iam service-accounts create "$SA_NAME" --display-name="Chrome Web Store Publisher"
+   gcloud iam workload-identity-pools create "github" --location="global" --display-name="GitHub Actions"
+   gcloud iam workload-identity-pools providers create-oidc "github-actions" \
+     --location="global" \
+     --workload-identity-pool="github" \
+     --issuer-uri="https://token.actions.githubusercontent.com" \
+     --attribute-mapping="google.subject=assertion.sub,attribute.repository=assertion.repository" \
+     --attribute-condition="assertion.repository=='${REPO}'"
+
+   PROJECT_NUMBER=$(gcloud projects describe "$PROJECT_ID" --format="value(projectNumber)")
+   gcloud iam service-accounts add-iam-policy-binding "$SA_EMAIL" \
+     --role="roles/iam.workloadIdentityUser" \
+     --member="principalSet://iam.googleapis.com/projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/github/attribute.repository/${REPO}"
+
+   echo "CWS_WIF_PROVIDER=projects/${PROJECT_NUMBER}/locations/global/workloadIdentityPools/github/providers/github-actions"
+   echo "CWS_SERVICE_ACCOUNT=${SA_EMAIL}"
    ```
 
-3. 也可以在 GitHub Actions 的 **Release** 页面手动点击 **Run workflow**，选择 `publish`（上传并提审发布）、`staged`（审核通过后手动放量）、`upload-only`（仅上传草稿）或 `github-only`（仅打包构建产物，跳过商店上传）。
+3. **绑定 Chrome Web Store**：
+   在 Chrome Web Store Developer Dashboard → **Account** 中填入上面的 `SA_EMAIL`（首次上架仍需在后台手工创建并上传一次初始 zip）。
+
+4. **在 GitHub 添加 4 个普通 Variable**（**Settings → Secrets and variables → Actions → Variables**，不是 Secrets）：
+
+   | Variable 名称         | 说明                                                           |
+   | --------------------- | -------------------------------------------------------------- |
+   | `CWS_WIF_PROVIDER`    | 上一步输出的 `projects/.../providers/github-actions`           |
+   | `CWS_SERVICE_ACCOUNT` | 上一步输出的 `cws-publisher@<project>.iam.gserviceaccount.com` |
+   | `CWS_PUBLISHER_ID`    | Chrome Web Store 开发者后台 → Account 页的 Publisher ID        |
+   | `CWS_EXTENSION_ID`    | 扩展的 32 位商店 ID                                            |
+
+### 日常发版方式
+
+- **自动发版（推荐）**：合并 Release Please 自动生成的 Release PR 即可自动完成构建、GitHub Release 与 Chrome Web Store 上传提审。
+- **手动触发**：也可直接推 `v*` tag，或在 GitHub Actions 的 **Release** 页面点击 **Run workflow**，按需选择 `publish`、`staged`、`upload-only` 或 `github-only`。
 
 ## 排错速查
 

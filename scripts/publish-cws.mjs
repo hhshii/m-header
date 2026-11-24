@@ -1,7 +1,9 @@
+import { createSign } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const OAUTH_TOKEN_URL = 'https://oauth2.googleapis.com/token';
+const CWS_SCOPE = 'https://www.googleapis.com/auth/chromewebstore';
 const CWS_API_ORIGIN = 'https://chromewebstore.googleapis.com';
 const POLL_INTERVAL_MS = 5_000;
 const MAX_POLL_ATTEMPTS = 24;
@@ -68,18 +70,46 @@ function requireEnv(name) {
 }
 
 async function getAccessToken() {
+  // 1. Keyless OIDC / Workload Identity Federation access token (recommended in GitHub Actions).
   const providedToken = process.env.CWS_ACCESS_TOKEN?.trim();
   if (providedToken) return providedToken;
 
-  const clientId = requireEnv('CWS_CLIENT_ID');
-  const clientSecret = requireEnv('CWS_CLIENT_SECRET');
-  const refreshToken = requireEnv('CWS_REFRESH_TOKEN');
+  // 2. Optional fallback: Service Account JSON key (useful for local testing).
+  const serviceAccountJson = process.env.CWS_SERVICE_ACCOUNT_JSON?.trim();
+  if (serviceAccountJson) {
+    return exchangeServiceAccountJwt(JSON.parse(serviceAccountJson));
+  }
+
+  throw new Error(
+    'Missing Google Cloud authentication. Provide CWS_ACCESS_TOKEN (via OIDC) or CWS_SERVICE_ACCOUNT_JSON.',
+  );
+}
+
+async function exchangeServiceAccountJwt(credentials) {
+  if (!credentials?.client_email || !credentials?.private_key) {
+    throw new Error('CWS_SERVICE_ACCOUNT_JSON must contain client_email and private_key.');
+  }
+
+  const now = Math.floor(Date.now() / 1000);
+  const header = base64UrlEncode(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
+  const claimSet = base64UrlEncode(
+    JSON.stringify({
+      iss: credentials.client_email,
+      scope: CWS_SCOPE,
+      aud: OAUTH_TOKEN_URL,
+      iat: now,
+      exp: now + 900,
+    }),
+  );
+  const unsigned = `${header}.${claimSet}`;
+  const signature = createSign('RSA-SHA256')
+    .update(unsigned)
+    .end()
+    .sign(credentials.private_key, 'base64url');
 
   const body = new URLSearchParams({
-    client_id: clientId,
-    client_secret: clientSecret,
-    refresh_token: refreshToken,
-    grant_type: 'refresh_token',
+    grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
+    assertion: `${unsigned}.${signature}`,
   });
 
   const response = await fetch(OAUTH_TOKEN_URL, {
@@ -87,13 +117,15 @@ async function getAccessToken() {
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body,
   });
-
-  const payload = await parseJsonResponse(response, 'OAuth token exchange');
+  const payload = await parseJsonResponse(response, 'Service account JWT exchange');
   if (!payload.access_token) {
-    throw new Error(`OAuth token exchange returned no access_token: ${JSON.stringify(payload)}`);
+    throw new Error(`Service account token exchange returned no access_token.`);
   }
-
   return payload.access_token;
+}
+
+function base64UrlEncode(value) {
+  return Buffer.from(value, 'utf8').toString('base64url');
 }
 
 async function uploadPackage({ accessToken, publisherId, extensionId, zipBytes }) {
