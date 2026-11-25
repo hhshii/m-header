@@ -228,23 +228,29 @@
   function addCookie(target: 'request' | 'response') { session.updateActive((value) => target === 'request' ? { ...value, requestCookies: [...(value.requestCookies || []), createCookie('append')] } : { ...value, responseCookies: [...(value.responseCookies || []), createCookie('set')] }); closePicker(); }
   function addCsp() { session.updateActive((value) => ({ ...value, cspDirectives: [...(value.cspDirectives || []), createCspDirective()] })); closePicker(); }
   function addRedirect() { session.updateActive((value) => ({ ...value, redirects: [...value.redirects, createRedirect()] })); closePicker(); }
-  function addBlankUrlFilter() {
-    session.updateActive((value) => ({ ...value, filters: [...value.filters, createFilter()] }));
-    closePicker();
-  }
-  async function addUrlFilter() {
+  async function addUrlFilter(options: { requireHost?: boolean } = {}) {
     const groupId = group.id;
     try {
       const pattern = await getCurrentHostRegex();
-      if (!pattern) {
+      if (!pattern && options.requireHost) {
         session.actionError = 'Current tab does not have an HTTP(S) hostname.';
         closePicker();
         return;
       }
       session.actionError = '';
-      session.updateGroup(groupId, (value) => ({ ...value, filters: [...value.filters, createFilter(pattern)] }));
+      session.updateGroup(groupId, (value) => ({
+        ...value,
+        filters: [...value.filters, createFilter(pattern)],
+      }));
     } catch (error) {
-      session.actionError = error instanceof Error ? error.message : String(error);
+      if (options.requireHost) {
+        session.actionError = error instanceof Error ? error.message : String(error);
+      } else {
+        session.updateGroup(groupId, (value) => ({
+          ...value,
+          filters: [...value.filters, createFilter()],
+        }));
+      }
     }
     closePicker();
   }
@@ -270,9 +276,9 @@
     { title: 'Response cookie', description: 'Create or replace a Set-Cookie value', icon: Cookie, run: () => addCookie('response') },
   ]);
   const filters = $derived([
-    { title: 'URL filter', description: 'Match request URLs with contains or regex', icon: Filter, run: addBlankUrlFilter },
+    { title: 'URL filter', description: 'Match request URLs with current host or custom pattern', icon: Filter, run: () => void addUrlFilter() },
     { title: 'Current tab', description: 'Restrict rules to the active tab', icon: Folder, run: () => void addScope('tab') },
-    { title: 'Current host', description: 'Start with a regex for the active hostname', icon: Globe2, run: () => void addUrlFilter() },
+    { title: 'Current host', description: 'Start with a regex for the active hostname', icon: Globe2, run: () => void addUrlFilter({ requireHost: true }) },
     { title: 'Request domain', description: 'Include one request hostname', icon: Filter, run: () => addDomain('request') },
     { title: 'Tab group', description: 'Restrict rules to the active tab group', icon: Folder, run: () => void addScope('tab-group') },
     { title: 'Browser window', description: 'Restrict rules to the current window', icon: Monitor, run: () => void addScope('window') },
@@ -384,7 +390,7 @@
               {#if (group.requestCookies?.length || 0) + (group.responseCookies?.length || 0)}<RuleSection title="Cookies" enabled={[...(group.requestCookies || []), ...(group.responseCookies || [])].some((item) => item.enabled)} badge={`${[...(group.requestCookies || []), ...(group.responseCookies || [])].filter((item) => item.enabled && item.name.trim()).length} active`} issues={countIssuesFor([...(group.requestCookies || []), ...(group.responseCookies || [])])} onToggle={(enabled) => session.updateActive((value) => ({ ...value, requestCookies: (value.requestCookies || []).map((item) => ({ ...item, enabled })), responseCookies: (value.responseCookies || []).map((item) => ({ ...item, enabled })) }))} onAdd={() => addCookie('request')} onSort={() => session.updateActive((value) => ({ ...value, requestCookies: sortBy(value.requestCookies || [], (item) => item.name), responseCookies: sortBy(value.responseCookies || [], (item) => item.name) }))} onClear={() => session.updateActive((value) => ({ ...value, requestCookies: [], responseCookies: [] }))}><RuleTables kind="cookies" {group} {issues} now={session.clockNow} onchange={update} /></RuleSection>{/if}
               {#if group.cspDirectives?.length}<RuleSection title="Content Security Policy" enabled={group.cspDirectives.some((item) => item.enabled)} badge={`${group.cspDirectives.filter((item) => item.enabled && item.name.trim()).length} active`} issues={countIssuesFor(group.cspDirectives)} onToggle={(enabled) => session.updateActive((value) => ({ ...value, cspDirectives: (value.cspDirectives || []).map((item) => ({ ...item, enabled })) }))} onAdd={addCsp} onSort={() => session.updateActive((value) => ({ ...value, cspDirectives: sortBy(value.cspDirectives || [], (item) => item.name) }))} onClear={() => session.updateActive((value) => ({ ...value, cspDirectives: [] }))}><RuleTables kind="csp" {group} {issues} now={session.clockNow} onchange={update} /></RuleSection>{/if}
               {#if group.requestHeaders.some((item) => isNamedHeader(item, 'Cookie')) || group.responseHeaders.some((item) => isNamedHeader(item, 'Set-Cookie'))}<RuleSection title="Cookie headers" enabled={[...group.requestHeaders, ...group.responseHeaders].some((item) => item.enabled && (isNamedHeader(item, 'Cookie') || isNamedHeader(item, 'Set-Cookie')))} badge="shortcut" onToggle={(enabled) => session.updateActive((value) => ({ ...value, requestHeaders: value.requestHeaders.map((item) => isNamedHeader(item, 'Cookie') ? { ...item, enabled } : item), responseHeaders: value.responseHeaders.map((item) => isNamedHeader(item, 'Set-Cookie') ? { ...item, enabled } : item) }))} onAdd={() => session.updateActive((value) => ({ ...value, requestHeaders: upsertNamedHeader(value.requestHeaders, 'Cookie', { enabled: true }) }))} onSort={() => session.updateActive((value) => ({ ...value, requestHeaders: sortHeaders(value.requestHeaders), responseHeaders: sortHeaders(value.responseHeaders) }))} onClear={() => session.updateActive((value) => ({ ...value, requestHeaders: value.requestHeaders.filter((item) => !isNamedHeader(item, 'Cookie')), responseHeaders: value.responseHeaders.filter((item) => !isNamedHeader(item, 'Set-Cookie')) }))}><RuleTables kind="cookie-shortcuts" {group} {issues} now={session.clockNow} onchange={update} /></RuleSection>{/if}
-              {#if group.filters.length}<RuleSection title="URL filters" enabled={group.filters.some((item) => item.enabled)} badge={group.filters.some((item) => item.enabled) ? 'limited' : 'all requests'} issues={countIssuesFor(group.filters)} onToggle={(enabled) => session.updateActive((value) => ({ ...value, filters: value.filters.map((item) => ({ ...item, enabled })) }))} onAdd={addBlankUrlFilter} onSort={() => session.updateActive((value) => ({ ...value, filters: sortBy(value.filters, (item) => item.pattern) }))} onClear={() => session.updateActive((value) => ({ ...value, filters: [] }))}><RuleTables kind="filters" {group} {issues} now={session.clockNow} onchange={update} onCurrentHost={updateCurrentHost} onerror={(message) => session.actionError = message} /></RuleSection>{/if}
+              {#if group.filters.length}<RuleSection title="URL filters" enabled={group.filters.some((item) => item.enabled)} badge={group.filters.some((item) => item.enabled) ? 'limited' : 'all requests'} issues={countIssuesFor(group.filters)} onToggle={(enabled) => session.updateActive((value) => ({ ...value, filters: value.filters.map((item) => ({ ...item, enabled })) }))} onAdd={() => void addUrlFilter()} onSort={() => session.updateActive((value) => ({ ...value, filters: sortBy(value.filters, (item) => item.pattern) }))} onClear={() => session.updateActive((value) => ({ ...value, filters: [] }))}><RuleTables kind="filters" {group} {issues} now={session.clockNow} onchange={update} onCurrentHost={updateCurrentHost} onerror={(message) => session.actionError = message} /></RuleSection>{/if}
               {#if group.domainFilters?.length}<RuleSection title="Domain filters" enabled={group.domainFilters.some((item) => item.enabled)} badge={`${group.domainFilters.filter((item) => item.enabled && item.domain.trim()).length} active`} issues={countIssuesFor(group.domainFilters)} onToggle={(enabled) => session.updateActive((value) => ({ ...value, domainFilters: (value.domainFilters || []).map((item) => ({ ...item, enabled })) }))} onAdd={() => addDomain('request')} onSort={() => session.updateActive((value) => ({ ...value, domainFilters: sortBy(value.domainFilters || [], (item) => item.domain) }))} onClear={() => session.updateActive((value) => ({ ...value, domainFilters: [] }))}><RuleTables kind="domains" {group} {issues} now={session.clockNow} onchange={update} /></RuleSection>{/if}
               {#if group.browserFilters?.length}<RuleSection title="Browser scopes" enabled={group.browserFilters.some((item) => item.enabled)} badge={`${group.browserFilters.filter((item) => item.enabled).length} active`} onToggle={(enabled) => session.updateActive((value) => ({ ...value, browserFilters: (value.browserFilters || []).map((item) => ({ ...item, enabled })) }))} onAdd={() => void addScope('tab')} onSort={() => session.updateActive((value) => ({ ...value, browserFilters: sortBy(value.browserFilters || [], (item) => item.label) }))} onClear={() => session.updateActive((value) => ({ ...value, browserFilters: [] }))}><RuleTables kind="scopes" {group} {issues} now={session.clockNow} onchange={update} /></RuleSection>{/if}
               {#if group.requestMethods?.length}<RuleSection title="Request methods" enabled={group.requestMethods.length > 0} badge={`${group.requestMethods.length} active`} onToggle={(enabled) => session.updateActive((value) => ({ ...value, requestMethods: enabled ? ['get'] : [] }))} onAdd={addMethods} onSort={() => session.updateActive((value) => ({ ...value, requestMethods: REQUEST_METHODS.filter((item) => value.requestMethods?.includes(item)) }))} onClear={() => session.updateActive((value) => ({ ...value, requestMethods: [] }))}><RuleTables kind="methods" {group} {issues} now={session.clockNow} onchange={update} /></RuleSection>{/if}

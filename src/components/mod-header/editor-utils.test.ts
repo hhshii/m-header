@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { hostToUrlRegex } from '@/lib/current-host';
 import { DEFAULT_RESOURCE_TYPES } from '@/lib/resource-types';
 import type { HeaderGroup } from '@/lib/types';
 import {
+  createFilter,
   createGroup,
   duplicateGroup,
   enableOnlyGroup,
@@ -134,5 +136,21 @@ describe('Svelte editor utilities', () => {
         ],
       }),
     ).toBe(true);
+  });
+
+  it('creates a regex filter when prefilled with the current host regex and falls back to contains when blank', () => {
+    const prefilled = createFilter(hostToUrlRegex('api.example.com'));
+    const fallback = createFilter('');
+
+    expect(prefilled).toMatchObject({
+      enabled: true,
+      matchType: 'regex',
+      pattern: '^https?://(?:[^/]+\\.)?api\\.example\\.com(?::[0-9]+)?(?:/|$)',
+    });
+    expect(fallback).toMatchObject({
+      enabled: true,
+      matchType: 'contains',
+      pattern: '',
+    });
   });
 });
