@@ -104,15 +104,16 @@ jobs:
           retention-days: 30
 
       - name: Attach zip to GitHub Release
-        if: ${{ steps.pack.outputs.release_tag != '' }}
+        if: ${{ steps.pack.outputs.release_tag != '' || github.event_name == 'workflow_dispatch' }}
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.pack.outputs.release_tag }}
+          TAG: ${{ steps.pack.outputs.release_tag || format('v{0}', steps.pack.outputs.version) }}
+          CREATE_RELEASE: ${{ steps.pack.outputs.release_tag != '' && 'true' || 'false' }}
           ZIP_PATH: ${{ steps.pack.outputs.zip_path }}
         run: |
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$ZIP_PATH" --clobber
-          else
+          elif [ "$CREATE_RELEASE" = "true" ]; then
             gh release create "$TAG" "$ZIP_PATH" --title "$TAG" --generate-notes
           fi
 

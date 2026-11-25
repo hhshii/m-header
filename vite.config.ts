@@ -37,7 +37,15 @@ export default defineConfig({
     },
   },
   fmt: {
-    ignorePatterns: ['dist/**', 'node_modules/**', '.agents/**', '.history/**'],
+    ignorePatterns: [
+      'dist/**',
+      'node_modules/**',
+      '.agents/**',
+      '.history/**',
+      'CHANGELOG.md',
+      'public/manifest.json',
+      '.release-please-manifest.json',
+    ],
     semi: true,
     singleQuote: true,
   },
