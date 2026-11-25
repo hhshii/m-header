@@ -234,10 +234,16 @@ bun run build
    | `CWS_PUBLISHER_ID`    | Chrome Web Store 开发者后台 → Account 页的 Publisher ID        |
    | `CWS_EXTENSION_ID`    | 扩展的 32 位商店 ID                                            |
 
-### 日常发版方式
+### 发版规则与日常发版方式
 
-- **自动发版（推荐）**：合并 Release Please 自动生成的 Release PR 即可自动完成构建、GitHub Release 与 Chrome Web Store 上传提审。
-- **手动触发**：也可直接推 `v*` tag，或在 GitHub Actions 的 **Release** 页面点击 **Run workflow**，按需选择 `publish`、`staged`、`upload-only` 或 `github-only`。
+1. **提交信息规范（Conventional Commits）**：合并到 `main` 的提交决定下一个版本号与 `CHANGELOG.md` 条目：
+   - `fix:` → 修订号递增（Patch，如 `0.3.2` → `0.3.3`）
+   - `feat:` → 次版本号递增（Minor，如 `0.3.2` → `0.4.0`）
+   - `feat!:` / `fix!:` 或提交正文含 `BREAKING CHANGE:` → 主版本号递增（Major）
+   - `chore:` / `docs:` / `ci:` / `refactor:` → 不单独触发版本号递增
+2. **禁止手工改版本号**：日常开发不要手动修改 `package.json`、`public/manifest.json` 或 `.release-please-manifest.json` 的 `version`，全部交由 Release Please 的 Release PR 统一同步。
+3. **自动发版（推荐）**：合并 Release Please 自动生成的 Release PR 即完成发版，流水线会自动打 `vX.Y.Z` tag、跑 `check` / `test` / `build` / `pack`、创建 GitHub Release（附带 `ghc-<version>.zip`）并通过 OIDC 无密钥上传提审 Chrome Web Store（过审后自动上架）。
+4. **手动触发**：也可直接推 `v*` tag，或在 GitHub Actions 的 **Release** 页面点击 **Run workflow**，按需选择 `publish`（提审并自动上架）、`staged`（过审后手动放量）、`upload-only`（仅上传草稿）或 `github-only`（仅打包构建产物，跳过商店上传）。
 
 ## 排错速查
 

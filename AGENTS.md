@@ -44,11 +44,16 @@ Run `bun run check && bun run test && bun run build` before committing changes.
 
 Releases are automated via **Release Please + GitHub OIDC (Workload Identity Federation) + Chrome Web Store API v2** in `.github/workflows/release.yml`:
 
-1. **Use Conventional Commits** on `main` (`feat:`, `fix:`, `chore:`, `ci:`, etc.) so Release Please computes semver bumps and `CHANGELOG.md` entries automatically.
+1. **Use Conventional Commits** on `main` so Release Please computes semver bumps and `CHANGELOG.md` entries automatically:
+   - `fix:` → patch bump (`0.3.2` → `0.3.3`)
+   - `feat:` → minor bump (`0.3.2` → `0.4.0`)
+   - `feat!:` / `fix!:` or `BREAKING CHANGE:` footer → major bump
+   - `chore:`, `docs:`, `ci:`, `refactor:` → no version bump on their own
 2. **Do not manually bump versions** in `package.json`, `public/manifest.json`, or `.release-please-manifest.json` unless explicitly asked — Release Please keeps all three in sync via `release-please-config.json` (`extra-files` updates `public/manifest.json` `$.version`).
-3. **Publishing flow**:
+3. **Do not manually package/upload releases** unless explicitly requested; merging the Release Please PR is the single release trigger.
+4. **Publishing flow**:
    - Pushing to `main` runs the `release-please` job to open/update a Release PR.
    - Merging the Release PR creates the `vX.Y.Z` tag and GitHub Release, then triggers the `publish` job in the same workflow.
    - The `publish` job runs `check` → `test` → `build` → `pack`, attaches `ghc-<version>.zip` to the GitHub Release, exchanges GitHub OIDC for a short-lived Google access token via `google-github-actions/auth@v3`, and publishes to Chrome Web Store via `scripts/publish-cws.mjs`.
    - Manual releases are also supported via `workflow_dispatch` (`publish`, `staged`, `upload-only`, `github-only`) or pushing a matching `v*` tag.
-4. **Keyless auth**: Store `CWS_WIF_PROVIDER`, `CWS_SERVICE_ACCOUNT`, `CWS_PUBLISHER_ID`, and `CWS_EXTENSION_ID` as GitHub **Repository Variables** (never long-lived private keys or refresh tokens in Secrets).
+5. **Keyless auth**: Store `CWS_WIF_PROVIDER`, `CWS_SERVICE_ACCOUNT`, `CWS_PUBLISHER_ID`, and `CWS_EXTENSION_ID` as GitHub **Repository Variables** (never long-lived private keys or refresh tokens in Secrets).
