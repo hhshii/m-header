@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.1](https://github.com/hhshii/m-header/compare/v0.4.0...v0.4.1) (2026-11-25)
+
+
+### Bug Fixes
+
+* prefill current host regex when adding a URL filter ([#2](https://github.com/hhshii/m-header/issues/2)) ([d71aac7](https://github.com/hhshii/m-header/commit/d71aac7884700ad00ccda84eebdf168827914623))
+
 ## [0.4.0](https://github.com/hhshii/m-header/compare/v0.3.2...v0.4.0) (2026-11-25)
 
 
