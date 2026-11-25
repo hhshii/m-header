@@ -1,0 +1,23 @@
+# Changelog
+
+## [0.4.0](https://github.com/hhshii/m-header/compare/v0.3.2...v0.4.0) (2026-11-25)
+
+
+### Features
+
+* add light dark and system themes ([3de5141](https://github.com/hhshii/m-header/commit/3de5141eb852e436cca5abd9697277c80854b4e5))
+* add light dark and system themes ([d08eb17](https://github.com/hhshii/m-header/commit/d08eb17ad988c3a81951a59c36c36cc686d0097b))
+* smooth profile transitions ([ff4198d](https://github.com/hhshii/m-header/commit/ff4198de36f3b0922872b98b97fc4d5043f697cd))
+* smooth profile transitions ([86124b7](https://github.com/hhshii/m-header/commit/86124b7e55f5479e56bc3d5518d7345570b3c701))
+* unify extension UI with shadcn-svelte and add CI ([c9a3728](https://github.com/hhshii/m-header/commit/c9a3728761fe0b6f27f81bb528ffeaeeb332d4c5))
+* update extension icons ([4974079](https://github.com/hhshii/m-header/commit/4974079c88f927f48f8bebfee60fa653ccec0d69))
+* update extension icons ([72a7919](https://github.com/hhshii/m-header/commit/72a7919b7e3f38ea4ba1695fbdf3243a33620d52))
+
+
+### Bug Fixes
+
+* polish UI layouts, overlay motion, and editor interaction bugs ([280ccf2](https://github.com/hhshii/m-header/commit/280ccf2647021927efffd138194d8ca02f374f6f))
+* prevent editor entrance animation on input focus ([1a895e1](https://github.com/hhshii/m-header/commit/1a895e1bd9e7c1b09d2ccb7373ed51285507aa6e))
+* split regex URL filters across DNR rules to avoid 2KB limit ([5563c48](https://github.com/hhshii/m-header/commit/5563c48888559e6a2b6b30f2f80d39b5f89088c2))
+* use GHC icon in Chrome toolbar ([569a3b1](https://github.com/hhshii/m-header/commit/569a3b1be4d84df27447456ad7e39aa8f246ecd3))
+* use GHC icon in Chrome toolbar ([d306d4b](https://github.com/hhshii/m-header/commit/d306d4be3f8e924d855e9b2f2c350ea850f497fb))
