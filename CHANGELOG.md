@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.5.0](https://github.com/hhshii/m-header/compare/v0.4.1...v0.5.0) (2026-12-03)
+
+
+### Features
+
+* **ui:** overhaul workspace UX, accessibility, CSS architecture, and bundle perf ([12bd288](https://github.com/hhshii/m-header/commit/12bd288d8dbbc71a30e4579baba05eaaf225b573))
+
+
+### Bug Fixes
+
+* **engine:** harden DNR compiler, tab scope sync, draft lifecycle, and chunked sync storage ([6902a0a](https://github.com/hhshii/m-header/commit/6902a0ab1694a7e0f68a05cce6ab45c605d503f9))
+
 ## [0.4.1](https://github.com/hhshii/m-header/compare/v0.4.0...v0.4.1) (2026-11-25)
 
 
