@@ -7,8 +7,10 @@ import {
   createGroup,
   duplicateGroup,
   enableOnlyGroup,
+  evaluateTabMatch,
   isResourceFilterVisible,
   isStateReadyToApply,
+  pluralize,
   removeGroup,
   setAllGroupsEnabled,
   sortHeaders,
@@ -152,5 +154,74 @@ describe('Svelte editor utilities', () => {
       matchType: 'contains',
       pattern: '',
     });
+  });
+
+  it('formats singular and plural counts cleanly', () => {
+    expect(pluralize(0, 'rule')).toBe('0 rules');
+    expect(pluralize(1, 'rule')).toBe('1 rule');
+    expect(pluralize(2, 'rule')).toBe('2 rules');
+    expect(pluralize(1, 'issue')).toBe('1 issue');
+  });
+
+  it('evaluates active tab matching across filters, domains, and browser scopes', () => {
+    const matched = {
+      ...createGroup(1),
+      id: 'matched',
+      requestHeaders: [
+        { id: 'h1', enabled: true, name: 'X-Env', value: 'dev', operation: 'set' as const },
+      ],
+      domainFilters: [
+        {
+          id: 'd1',
+          enabled: true,
+          domain: 'example.com',
+          excluded: false,
+          target: 'request' as const,
+        },
+      ],
+      filters: [
+        { id: 'f1', enabled: true, pattern: 'api.example.com/v1', matchType: 'contains' as const },
+      ],
+    };
+    const excluded = {
+      ...createGroup(2),
+      id: 'excluded',
+      requestHeaders: [
+        { id: 'h2', enabled: true, name: 'X-No', value: '1', operation: 'set' as const },
+      ],
+      domainFilters: [
+        {
+          id: 'd2',
+          enabled: true,
+          domain: 'api.example.com',
+          excluded: true,
+          target: 'request' as const,
+        },
+      ],
+    };
+    const wrongTab = {
+      ...createGroup(3),
+      id: 'wrong-tab',
+      requestHeaders: [
+        { id: 'h3', enabled: true, name: 'X-Tab', value: '1', operation: 'set' as const },
+      ],
+      browserFilters: [
+        { id: 'b1', enabled: true, type: 'tab' as const, scopeId: 99, label: 'Other tab' },
+      ],
+    };
+
+    const result = evaluateTabMatch(
+      { activeGroupId: matched.id, groups: [matched, excluded, wrongTab] },
+      {
+        url: 'https://api.example.com/v1/users',
+        hostname: 'api.example.com',
+        tabId: 42,
+        windowId: 1,
+      },
+    );
+
+    expect(result.hostname).toBe('api.example.com');
+    expect(result.matchingGroups.map((group) => group.id)).toEqual(['matched']);
+    expect(result.matchingRuleCount).toBe(1);
   });
 });

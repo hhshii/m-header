@@ -1,4 +1,6 @@
+import { countEnabledGroupRules } from '@/lib/dnr';
 import { createId } from '@/lib/ids';
+import { isRegexFilterTarget } from '@/lib/regex-filters';
 import { DEFAULT_RESOURCE_TYPES, RESOURCE_TYPES } from '@/lib/resource-types';
 import type {
   CookieEntry,
@@ -12,6 +14,24 @@ import type {
   UrlRedirect,
 } from '@/lib/types';
 import { validateHeaderState } from '@/lib/validation';
+
+export type ActiveTabInfo = {
+  url: string;
+  hostname: string;
+  tabId?: number;
+  windowId?: number;
+  groupId?: number;
+};
+
+export type TabMatchSummary = {
+  hostname: string;
+  matchingGroups: HeaderGroup[];
+  matchingRuleCount: number;
+};
+
+export function pluralize(count: number, singular: string, plural = `${singular}s`): string {
+  return `${count} ${count === 1 ? singular : plural}`;
+}
 
 export function isStateReadyToApply(state: HeaderState): boolean {
   return validateHeaderState(state).length === 0;
@@ -210,4 +230,115 @@ export function downloadJson(text: string): void {
   anchor.download = `ghc-${new Date().toISOString().slice(0, 10)}.json`;
   anchor.click();
   URL.revokeObjectURL(url);
+}
+
+export function evaluateTabMatch(
+  state: HeaderState,
+  tab: ActiveTabInfo,
+  now = Date.now(),
+): TabMatchSummary {
+  const host = tab.hostname.trim().toLowerCase();
+  const matchingGroups: HeaderGroup[] = [];
+  let matchingRuleCount = 0;
+
+  for (const group of state.groups) {
+    const ruleCount = countEnabledGroupRules(group, now);
+    if (ruleCount === 0) continue;
+    if (!groupMatchesTab(group, tab, host)) continue;
+    matchingGroups.push(group);
+    matchingRuleCount += ruleCount;
+  }
+
+  return { hostname: host, matchingGroups, matchingRuleCount };
+}
+
+function groupMatchesTab(group: HeaderGroup, tab: ActiveTabInfo, host: string): boolean {
+  const browserFilters = (group.browserFilters || []).filter((filter) => filter.enabled);
+  if (browserFilters.length > 0) {
+    const scopeMatch = browserFilters.some((filter) => {
+      if (filter.type === 'tab') return tab.tabId !== undefined && filter.scopeId === tab.tabId;
+      if (filter.type === 'window') {
+        return tab.windowId !== undefined && filter.scopeId === tab.windowId;
+      }
+      if (filter.type === 'tab-group') {
+        return tab.groupId !== undefined && filter.scopeId === tab.groupId;
+      }
+      return false;
+    });
+    if (!scopeMatch) return false;
+  }
+
+  const domainFilters = (group.domainFilters || []).filter(
+    (filter) => filter.enabled && filter.domain.trim().length > 0,
+  );
+  const includedDomains = domainFilters
+    .filter((filter) => !filter.excluded)
+    .map((filter) => normalizeDomainPattern(filter.domain));
+  const excludedDomains = domainFilters
+    .filter((filter) => filter.excluded)
+    .map((filter) => normalizeDomainPattern(filter.domain));
+
+  if (includedDomains.length > 0 && !includedDomains.some((domain) => hostMatches(host, domain))) {
+    return false;
+  }
+  if (excludedDomains.some((domain) => hostMatches(host, domain))) {
+    return false;
+  }
+
+  const urlFilters = group.filters.filter(
+    (filter) => filter.enabled && filter.pattern.trim().length > 0,
+  );
+  if (
+    urlFilters.length > 0 &&
+    !urlFilters.some((filter) => urlFilterMatches(filter, tab.url, host))
+  ) {
+    return false;
+  }
+
+  return true;
+}
+
+function normalizeDomainPattern(value: string): string {
+  return value
+    .trim()
+    .replace(/^\*\./, '')
+    .replace(/^https?:\/\//i, '')
+    .split('/')[0]
+    .replace(/^\.+|\.+$/g, '')
+    .toLowerCase();
+}
+
+function hostMatches(host: string, domain: string): boolean {
+  return Boolean(domain) && (host === domain || host.endsWith(`.${domain}`));
+}
+
+function urlFilterMatches(filter: UrlFilter, url: string, host: string): boolean {
+  const pattern = filter.pattern.trim();
+  if (!pattern) return true;
+
+  if (isRegexFilterTarget(pattern, filter.matchType)) {
+    try {
+      return new RegExp(pattern, 'i').test(url);
+    } catch {
+      return false;
+    }
+  }
+
+  const lowerUrl = url.toLowerCase();
+  const lowerPattern = pattern.toLowerCase();
+
+  if (lowerPattern.startsWith('||')) {
+    const rest = lowerPattern.slice(2).replace(/\^/g, '');
+    const [patternHost, ...pathParts] = rest.split('/');
+    if (!hostMatches(host, patternHost)) return false;
+    if (pathParts.length === 0) return true;
+    const expectedPath = `/${pathParts.join('/')}`;
+    return lowerUrl.includes(expectedPath);
+  }
+
+  if (lowerPattern.startsWith('|')) {
+    return lowerUrl.startsWith(lowerPattern.slice(1));
+  }
+
+  return lowerUrl.includes(lowerPattern);
 }

@@ -1,31 +1,30 @@
 <script lang="ts" module>
-	import { tv, type VariantProps } from "tailwind-variants";
+	import { cn } from '@/lib/utils.js';
 
-	export const emptyMediaVariants = tv({
-		base: "mb-2 flex shrink-0 items-center justify-center [&_svg]:pointer-events-none [&_svg]:shrink-0",
-		variants: {
-			variant: {
-				default: "bg-transparent",
-				icon: "flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted text-foreground [&_svg:not([class*='size-'])]:size-4",
-			},
-		},
-		defaultVariants: {
-			variant: "default",
-		},
-	});
+	const EMPTY_MEDIA_BASE =
+		'mb-2 flex shrink-0 items-center justify-center [&_svg]:pointer-events-none [&_svg]:shrink-0';
 
-	export type EmptyMediaVariant = VariantProps<typeof emptyMediaVariants>["variant"];
+	const EMPTY_MEDIA_VARIANTS = {
+		default: 'bg-transparent',
+		icon: "size-9 rounded-lg bg-muted text-foreground [&_svg:not([class*='size-'])]:size-4",
+	} as const;
+
+	export type EmptyMediaVariant = keyof typeof EMPTY_MEDIA_VARIANTS;
+
+	export function emptyMediaVariants(options?: { variant?: EmptyMediaVariant }): string {
+		return cn(EMPTY_MEDIA_BASE, EMPTY_MEDIA_VARIANTS[options?.variant ?? 'default']);
+	}
 </script>
 
 <script lang="ts">
-	import { cn, type WithElementRef } from "@/lib/utils.js";
-	import type { HTMLAttributes } from "svelte/elements";
+	import type { WithElementRef } from '@/lib/utils.js';
+	import type { HTMLAttributes } from 'svelte/elements';
 
 	let {
 		ref = $bindable(null),
 		class: className,
 		children,
-		variant = "default",
+		variant = 'default',
 		...restProps
 	}: WithElementRef<HTMLAttributes<HTMLDivElement>> & { variant?: EmptyMediaVariant } = $props();
 </script>
