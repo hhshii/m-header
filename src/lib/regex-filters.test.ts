@@ -180,6 +180,63 @@ describe('validateChromeRegexes', () => {
       requireCapturing: true,
     });
   });
+
+  it('runs unique regex checks in parallel and deduplicates identical (pattern, requireCapturing) pairs', async () => {
+    let activeCalls = 0;
+    let peakConcurrency = 0;
+    const checker = vi.fn<RegexSupportChecker>(async () => {
+      activeCalls += 1;
+      peakConcurrency = Math.max(peakConcurrency, activeCalls);
+      await Promise.resolve();
+      activeCalls -= 1;
+      return { isSupported: true };
+    });
+
+    const state: HeaderState = {
+      activeGroupId: 'g1',
+      groups: [
+        createGroup({
+          id: 'g1',
+          filters: [
+            { id: 'f1', enabled: true, pattern: '^https://shared\\.example/', matchType: 'regex' },
+            { id: 'f2', enabled: true, pattern: '^https://alpha\\.example/', matchType: 'regex' },
+          ],
+          redirects: [
+            {
+              id: 'r1',
+              enabled: true,
+              sourcePattern: '^https://shared\\.example/',
+              sourceType: 'regex',
+              targetUrl: 'https://dest.example/',
+            },
+          ],
+        }),
+        createGroup({
+          id: 'g2',
+          filters: [
+            { id: 'f3', enabled: true, pattern: '^https://shared\\.example/', matchType: 'regex' },
+          ],
+          redirects: [
+            {
+              id: 'r2',
+              enabled: true,
+              sourcePattern: '^https://shared\\.example/',
+              sourceType: 'regex',
+              targetUrl: 'https://dest2.example/',
+            },
+          ],
+        }),
+      ],
+    };
+
+    const error = await validateChromeRegexes(state, checker);
+
+    expect(error).toBeUndefined();
+    // 3 unique (pattern, requireCapturing) pairs:
+    // (shared, false), (alpha, false), (shared, true)
+    expect(checker).toHaveBeenCalledTimes(3);
+    expect(peakConcurrency).toBe(3);
+  });
 });
 
 function createGroup(overrides: Partial<HeaderGroup> = {}): HeaderGroup {

@@ -1,6 +1,49 @@
 import type { HeaderDraft } from './storage';
 import type { HeaderState, SaveResult } from './types';
 
+export const EDITOR_PORT_NAME = 'm-header-editor';
+
+export type EditorPortLike = {
+  name: string;
+  onDisconnect: {
+    addListener: (listener: () => void) => void;
+  };
+};
+
+type EditorPortGateOptions = {
+  onLastDisconnect?: () => void;
+};
+
+export function createEditorPortGate(options: EditorPortGateOptions = {}) {
+  const activePorts = new Set<EditorPortLike>();
+
+  function handleConnect(port: EditorPortLike): boolean {
+    if (port.name !== EDITOR_PORT_NAME) return false;
+    activePorts.add(port);
+    port.onDisconnect.addListener(() => {
+      if (!activePorts.delete(port)) return;
+      if (activePorts.size === 0) {
+        options.onLastDisconnect?.();
+      }
+    });
+    return true;
+  }
+
+  function hasActiveEditors(): boolean {
+    return activePorts.size > 0;
+  }
+
+  function activeCount(): number {
+    return activePorts.size;
+  }
+
+  return {
+    handleConnect,
+    hasActiveEditors,
+    activeCount,
+  };
+}
+
 type DraftPromoterDependencies = {
   applyState: (state: HeaderState) => Promise<SaveResult>;
   clearDraft: (draft: HeaderDraft) => Promise<void>;

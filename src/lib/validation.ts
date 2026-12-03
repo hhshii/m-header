@@ -1,4 +1,5 @@
-import type { HeaderState } from './types';
+import { isRequestHeaderAppendSupported } from './dnr';
+import type { HeaderState, RequestHeaderEntry } from './types';
 
 export type ValidationIssue = {
   groupId: string;
@@ -9,8 +10,8 @@ export type ValidationIssue = {
 const HEADER_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const COOKIE_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const CSP_DIRECTIVE = /^[a-z][a-z0-9-]*$/i;
-const DOMAIN =
-  /^(?:\*\.)?(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+const CONTROL_CHARS = /[\r\n\0]/;
+const DOMAIN = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
 
 export function validateHeaderState(state: HeaderState): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
@@ -18,14 +19,8 @@ export function validateHeaderState(state: HeaderState): ValidationIssue[] {
   for (const group of state.groups) {
     if (!group.enabled) continue;
 
-    for (const header of [...group.requestHeaders, ...group.responseHeaders]) {
-      if (!header.enabled) continue;
-      if (!HEADER_NAME.test(header.name.trim())) {
-        issues.push(issue(group.id, header.id, 'Use a valid HTTP header name.'));
-      } else if (header.operation !== 'remove' && !header.value.trim() && !header.allowEmptyValue) {
-        issues.push(issue(group.id, header.id, 'Enter a value or enable empty value.'));
-      }
-    }
+    validateHeaders(group.id, group.requestHeaders, 'request', issues);
+    validateHeaders(group.id, group.responseHeaders, 'response', issues);
 
     for (const filter of group.filters) {
       if (!filter.enabled) continue;
@@ -37,7 +32,17 @@ export function validateHeaderState(state: HeaderState): ValidationIssue[] {
     }
 
     for (const filter of group.domainFilters || []) {
-      if (filter.enabled && !DOMAIN.test(filter.domain.trim())) {
+      if (!filter.enabled) continue;
+      const domain = filter.domain.trim();
+      if (domain.includes('*')) {
+        issues.push(
+          issue(
+            group.id,
+            filter.id,
+            'Enter a plain hostname without wildcards (subdomains match automatically).',
+          ),
+        );
+      } else if (!DOMAIN.test(domain)) {
         issues.push(issue(group.id, filter.id, 'Enter a hostname without a scheme or path.'));
       }
     }
@@ -60,14 +65,32 @@ export function validateHeaderState(state: HeaderState): ValidationIssue[] {
     }
 
     for (const cookie of [...(group.requestCookies || []), ...(group.responseCookies || [])]) {
-      if (cookie.enabled && !COOKIE_NAME.test(cookie.name.trim())) {
+      if (!cookie.enabled) continue;
+      if (!COOKIE_NAME.test(cookie.name.trim())) {
         issues.push(issue(group.id, cookie.id, 'Use a valid cookie name.'));
+      } else if (CONTROL_CHARS.test(cookie.value) || CONTROL_CHARS.test(cookie.attributes)) {
+        issues.push(
+          issue(
+            group.id,
+            cookie.id,
+            'Cookie values and attributes cannot contain line breaks or NUL characters.',
+          ),
+        );
       }
     }
 
     for (const directive of group.cspDirectives || []) {
-      if (directive.enabled && !CSP_DIRECTIVE.test(directive.name.trim())) {
+      if (!directive.enabled) continue;
+      if (!CSP_DIRECTIVE.test(directive.name.trim())) {
         issues.push(issue(group.id, directive.id, 'Use a valid CSP directive name.'));
+      } else if (CONTROL_CHARS.test(directive.value)) {
+        issues.push(
+          issue(
+            group.id,
+            directive.id,
+            'CSP directive values cannot contain line breaks or NUL characters.',
+          ),
+        );
       }
     }
 
@@ -77,6 +100,39 @@ export function validateHeaderState(state: HeaderState): ValidationIssue[] {
   }
 
   return issues;
+}
+
+function validateHeaders(
+  groupId: string,
+  headers: RequestHeaderEntry[],
+  target: 'request' | 'response',
+  issues: ValidationIssue[],
+) {
+  for (const header of headers) {
+    if (!header.enabled) continue;
+    const trimmedName = header.name.trim();
+    if (!HEADER_NAME.test(trimmedName)) {
+      issues.push(issue(groupId, header.id, 'Use a valid HTTP header name.'));
+    } else if (
+      target === 'request' &&
+      header.operation === 'append' &&
+      !isRequestHeaderAppendSupported(trimmedName)
+    ) {
+      issues.push(
+        issue(
+          groupId,
+          header.id,
+          `Chrome only supports appending standard multi-value request headers (not "${trimmedName}"). Use "set" instead.`,
+        ),
+      );
+    } else if (header.operation !== 'remove' && CONTROL_CHARS.test(header.value)) {
+      issues.push(
+        issue(groupId, header.id, 'Header values cannot contain line breaks or NUL characters.'),
+      );
+    } else if (header.operation !== 'remove' && !header.value.trim() && !header.allowEmptyValue) {
+      issues.push(issue(groupId, header.id, 'Enter a value or enable empty value.'));
+    }
+  }
 }
 
 function issue(groupId: string, itemId: string, message: string): ValidationIssue {

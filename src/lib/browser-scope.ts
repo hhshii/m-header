@@ -2,6 +2,16 @@ import type { BrowserScopeFilter, BrowserScopeType, HeaderState } from './types'
 
 type QueryTabs = (query: chrome.tabs.QueryInfo) => Promise<Array<Pick<chrome.tabs.Tab, 'id'>>>;
 
+export function hasDynamicBrowserScope(state: HeaderState): boolean {
+  return state.groups.some(
+    (group) =>
+      group.enabled &&
+      (group.browserFilters || []).some(
+        (filter) => filter.enabled && (filter.type === 'window' || filter.type === 'tab-group'),
+      ),
+  );
+}
+
 export async function resolveTabIdsByGroup(
   state: HeaderState,
   queryTabs: QueryTabs,

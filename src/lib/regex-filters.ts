@@ -87,37 +87,61 @@ export async function validateChromeRegexes(
   state: HeaderState,
   isRegexSupported: RegexSupportChecker,
 ): Promise<string | undefined> {
-  const checks = state.groups.flatMap((group) => {
-    if (!group.enabled) return [];
+  const uniqueChecks: Array<{
+    pattern: string;
+    item: string;
+    requireCapturing: boolean;
+  }> = [];
+  const seen = new Set<string>();
 
-    return [
-      ...collectGroupRegexPatterns(group.filters).map((pattern) => ({
-        pattern,
-        item: 'URL filter',
-        requireCapturing: false,
-      })),
-      ...group.redirects
-        .filter((redirect) => redirect.enabled && redirect.sourceType === 'regex')
-        .map((redirect) => ({
-          pattern: (redirect.sourcePattern || '').trim(),
-          item: 'redirect',
-          requireCapturing: true,
-        }))
-        .filter((entry) => entry.pattern.length > 0),
-    ];
-  });
+  for (const group of state.groups) {
+    if (!group.enabled) continue;
 
-  for (const { pattern, item, requireCapturing } of checks) {
-    const result = await isRegexSupported({
-      regex: pattern,
-      isCaseSensitive: false,
-      ...(requireCapturing ? { requireCapturing: true } : {}),
-    });
+    const groupRedirectsUseRegexSub = group.redirects.some(
+      (redirect) =>
+        redirect.enabled &&
+        !redirect.sourcePattern?.trim() &&
+        (redirect.sourceType === 'regex' || /\\[0-9]/.test(redirect.targetUrl)),
+    );
+
+    for (const pattern of collectGroupRegexPatterns(group.filters)) {
+      const requireCapturing = groupRedirectsUseRegexSub;
+      const key = `${requireCapturing ? '1' : '0'}:${pattern}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      uniqueChecks.push({ pattern, item: 'URL filter', requireCapturing });
+    }
+
+    for (const redirect of group.redirects) {
+      if (!redirect.enabled || redirect.sourceType !== 'regex') continue;
+      const pattern = (redirect.sourcePattern || '').trim();
+      if (!pattern) continue;
+      const key = `1:${pattern}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      uniqueChecks.push({ pattern, item: 'redirect', requireCapturing: true });
+    }
+  }
+
+  if (uniqueChecks.length === 0) return undefined;
+
+  const results = await Promise.all(
+    uniqueChecks.map(async (check) => {
+      const result = await isRegexSupported({
+        regex: check.pattern,
+        isCaseSensitive: false,
+        ...(check.requireCapturing ? { requireCapturing: true } : {}),
+      });
+      return { check, result };
+    }),
+  );
+
+  for (const { check, result } of results) {
     if (!result.isSupported) {
       if (result.reason === 'memoryLimitExceeded') {
-        return `${item} regex exceeds Chrome's 2KB complexity limit. Simplify the pattern or split it into smaller filters.`;
+        return `${check.item} regex exceeds Chrome's 2KB complexity limit. Simplify the pattern or split it into smaller filters.`;
       }
-      return `${item} regex is not supported by Chrome: ${result.reason || 'unsupported RE2 syntax'}`;
+      return `${check.item} regex is not supported by Chrome: ${result.reason || 'unsupported RE2 syntax'}`;
     }
   }
 

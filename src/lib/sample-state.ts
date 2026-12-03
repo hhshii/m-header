@@ -22,7 +22,8 @@ export const DEFAULT_STATE: HeaderState = {
         {
           id: 'filter-example',
           enabled: false,
-          pattern: '||example.com/',
+          pattern: 'example.com/',
+          matchType: 'contains',
         },
       ],
       redirects: [],

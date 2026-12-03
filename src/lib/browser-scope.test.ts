@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { resolveTabIdsByGroup } from './browser-scope';
+import { hasDynamicBrowserScope, resolveTabIdsByGroup } from './browser-scope';
 import { DEFAULT_RESOURCE_TYPES } from './resource-types';
 import type { HeaderState } from './types';
 
@@ -29,6 +29,38 @@ describe('resolveTabIdsByGroup', () => {
     await expect(resolveTabIdsByGroup(state, vi.fn().mockResolvedValue([]))).resolves.toEqual({
       g1: [],
     });
+  });
+});
+
+describe('hasDynamicBrowserScope', () => {
+  it('returns true only when an enabled group has an enabled window or tab-group filter', () => {
+    expect(hasDynamicBrowserScope(createState([]))).toBe(false);
+    expect(
+      hasDynamicBrowserScope(
+        createState([{ id: 'b1', enabled: true, type: 'tab', scopeId: 10, label: 'Tab 10' }]),
+      ),
+    ).toBe(false);
+    expect(
+      hasDynamicBrowserScope(
+        createState([{ id: 'b1', enabled: false, type: 'window', scopeId: 7, label: 'Window 7' }]),
+      ),
+    ).toBe(false);
+    expect(
+      hasDynamicBrowserScope(
+        createState([{ id: 'b1', enabled: true, type: 'window', scopeId: 7, label: 'Window 7' }]),
+      ),
+    ).toBe(true);
+    expect(
+      hasDynamicBrowserScope(
+        createState([{ id: 'b1', enabled: true, type: 'tab-group', scopeId: 3, label: 'Group 3' }]),
+      ),
+    ).toBe(true);
+
+    const disabledGroup = createState([
+      { id: 'b1', enabled: true, type: 'tab-group', scopeId: 3, label: 'Group 3' },
+    ]);
+    disabledGroup.groups[0].enabled = false;
+    expect(hasDynamicBrowserScope(disabledGroup)).toBe(false);
   });
 });
 

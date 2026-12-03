@@ -1,20 +1,25 @@
-import { createDraftPromoter } from './lib/draft-sync';
+import { createDraftPromoter, createEditorPortGate } from './lib/draft-sync';
 import {
   discardMatchingHeaderDraft,
+  hasActiveSyncStateChange,
   HEADER_DRAFT_STORAGE_KEY,
   HEADER_STATE_STORAGE_KEY,
   loadHeaderDraft,
   loadHeaderState,
   persistCommittedHeaderState,
+  resolveSyncedStateFromChanges,
 } from './lib/storage';
 import { createRuleSynchronizer } from './lib/rule-sync';
-import { resolveTabIdsByGroup } from './lib/browser-scope';
+import { hasDynamicBrowserScope, resolveTabIdsByGroup } from './lib/browser-scope';
 import { resolveRegexFiltersByGroup, validateChromeRegexes } from './lib/regex-filters';
 import { validateHeaderState } from './lib/validation';
 import type { HeaderState, SaveResult } from './lib/types';
 
 const AUTO_OFF_ALARM = 'm-header-auto-off';
+const TAB_SCOPE_REFRESH_DEBOUNCE_MS = 100;
 let lastAppliedFingerprint = '';
+let dynamicBrowserScopeActive: boolean | null = null;
+let browserScopeRefreshTimer: ReturnType<typeof setTimeout> | undefined;
 let applyQueue = Promise.resolve<SaveResult>({ ok: true, ruleCount: 0 });
 
 const refreshDynamicRules = createRuleSynchronizer({
@@ -43,6 +48,16 @@ const promoteHeaderDraft = createDraftPromoter({
   loadCommittedState: loadHeaderState,
   persistCommitted: (draft) =>
     persistCommittedHeaderState(draft.state, { sourceId: draft.sourceId }),
+});
+
+const editorPorts = createEditorPortGate({
+  onLastDisconnect: () => {
+    void promoteHeaderDraft();
+  },
+});
+
+chrome.runtime.onConnect?.addListener((port) => {
+  editorPorts.handleConnect(port);
 });
 
 chrome.runtime.onInstalled.addListener(() => {
@@ -77,32 +92,46 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === AUTO_OFF_ALARM) void refreshAndSchedule();
 });
 
-chrome.tabs.onCreated.addListener(refreshForBrowserScope);
-chrome.tabs.onRemoved.addListener(refreshForBrowserScope);
-chrome.tabs.onAttached.addListener(refreshForBrowserScope);
-chrome.tabs.onDetached.addListener(refreshForBrowserScope);
-chrome.tabs.onUpdated.addListener(refreshForBrowserScope);
+chrome.tabs.onCreated.addListener(() => {
+  scheduleBrowserScopeRefresh();
+});
+chrome.tabs.onRemoved.addListener(() => {
+  scheduleBrowserScopeRefresh();
+});
+chrome.tabs.onAttached.addListener(() => {
+  scheduleBrowserScopeRefresh();
+});
+chrome.tabs.onDetached.addListener(() => {
+  scheduleBrowserScopeRefresh();
+});
+chrome.tabs.onUpdated.addListener((_tabId, changeInfo) => {
+  if (changeInfo.groupId === undefined) return;
+  scheduleBrowserScopeRefresh();
+});
+
 chrome.storage.onChanged.addListener((changes, areaName) => {
-  if (areaName === 'local' && changes[HEADER_DRAFT_STORAGE_KEY]?.newValue) {
-    void promoteHeaderDraft();
+  if (areaName === 'local') {
+    if (changes[HEADER_DRAFT_STORAGE_KEY]?.newValue && !editorPorts.hasActiveEditors()) {
+      void promoteHeaderDraft();
+    }
+
+    if (!changes[HEADER_STATE_STORAGE_KEY]) return;
+    if (!changes[HEADER_STATE_STORAGE_KEY].newValue) {
+      dynamicBrowserScopeActive = null;
+      void refreshAndSchedule();
+      return;
+    }
+
+    const stored = changes[HEADER_STATE_STORAGE_KEY].newValue as { state?: HeaderState };
+    const state = stored.state ?? (changes[HEADER_STATE_STORAGE_KEY].newValue as HeaderState);
+    if (JSON.stringify(state) === lastAppliedFingerprint) return;
+    void applyState(state);
+    return;
   }
 
-  if ((areaName !== 'local' && areaName !== 'sync') || !changes[HEADER_STATE_STORAGE_KEY]) {
-    return;
+  if (areaName === 'sync' && hasActiveSyncStateChange(changes)) {
+    void handleSyncStorageChange(changes);
   }
-  if (!changes[HEADER_STATE_STORAGE_KEY].newValue) {
-    if (areaName === 'local') void refreshAndSchedule();
-    return;
-  }
-  if (areaName === 'sync') {
-    void chrome.storage.local.set({
-      [HEADER_STATE_STORAGE_KEY]: changes[HEADER_STATE_STORAGE_KEY].newValue,
-    });
-  }
-  const stored = changes[HEADER_STATE_STORAGE_KEY].newValue as { state?: HeaderState };
-  const state = stored.state ?? (changes[HEADER_STATE_STORAGE_KEY].newValue as HeaderState);
-  if (JSON.stringify(state) === lastAppliedFingerprint) return;
-  void applyState(state);
 });
 
 function applyState(state?: HeaderState): Promise<SaveResult> {
@@ -124,8 +153,22 @@ async function applyStateNow(state?: HeaderState): Promise<SaveResult> {
 
   const result = await refreshDynamicRules(nextState);
   lastAppliedFingerprint = JSON.stringify(nextState);
+  dynamicBrowserScopeActive = hasDynamicBrowserScope(nextState);
   await scheduleAutoOff(nextState);
   return result;
+}
+
+async function handleSyncStorageChange(changes: Record<string, chrome.storage.StorageChange>) {
+  const resolved = await resolveSyncedStateFromChanges(changes);
+  if (!resolved) return;
+
+  const fingerprint = JSON.stringify(resolved.state);
+  if (fingerprint !== lastAppliedFingerprint) {
+    await applyState(resolved.state);
+  }
+  await chrome.storage.local
+    .set({ [HEADER_STATE_STORAGE_KEY]: resolved.stored })
+    .catch(() => undefined);
 }
 
 async function refreshAndSchedule() {
@@ -137,8 +180,27 @@ async function refreshAndPromoteDraft() {
   await promoteHeaderDraft();
 }
 
-function refreshForBrowserScope() {
-  void refreshAndSchedule();
+function scheduleBrowserScopeRefresh() {
+  if (dynamicBrowserScopeActive === false) return;
+  if (browserScopeRefreshTimer !== undefined) {
+    clearTimeout(browserScopeRefreshTimer);
+  }
+  browserScopeRefreshTimer = setTimeout(() => {
+    browserScopeRefreshTimer = undefined;
+    void refreshForBrowserScope();
+  }, TAB_SCOPE_REFRESH_DEBOUNCE_MS);
+}
+
+async function refreshForBrowserScope() {
+  if (dynamicBrowserScopeActive === false) return;
+  if (dynamicBrowserScopeActive === null) {
+    const state = await loadHeaderState();
+    dynamicBrowserScopeActive = hasDynamicBrowserScope(state);
+    if (!dynamicBrowserScopeActive) return;
+    await applyState(state);
+    return;
+  }
+  await refreshAndSchedule();
 }
 
 async function scheduleAutoOff(state: HeaderState) {

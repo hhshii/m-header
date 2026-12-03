@@ -73,11 +73,99 @@ describe('createRuleSynchronizer', () => {
 
     await synchronize();
 
-    expect(updateDynamicRules).toHaveBeenCalledWith({
-      removeRuleIds: [],
-      addRules: [],
-    });
+    expect(updateDynamicRules).not.toHaveBeenCalled();
     expect(updateSessionRules.mock.calls[0][0].addRules[0].condition.tabIds).toEqual([42]);
+  });
+
+  it('skips updateDynamicRules, updateSessionRules, and redundant badge updates when rules are unchanged', async () => {
+    const state = createState('X-Same');
+    const dynamicStore: chrome.declarativeNetRequest.Rule[] = [];
+    const sessionStore: chrome.declarativeNetRequest.Rule[] = [];
+    const updateDynamicRules = vi.fn(
+      async (options: chrome.declarativeNetRequest.UpdateRuleOptions) => {
+        const removed = new Set(options.removeRuleIds || []);
+        const kept = dynamicStore.filter((rule) => !removed.has(rule.id));
+        dynamicStore.splice(0, dynamicStore.length, ...kept, ...(options.addRules || []));
+      },
+    );
+    const updateSessionRules = vi.fn(
+      async (options: chrome.declarativeNetRequest.UpdateRuleOptions) => {
+        const removed = new Set(options.removeRuleIds || []);
+        const kept = sessionStore.filter((rule) => !removed.has(rule.id));
+        sessionStore.splice(0, sessionStore.length, ...kept, ...(options.addRules || []));
+      },
+    );
+    const setBadgeText = vi.fn().mockResolvedValue(undefined);
+    const setBadgeBackgroundColor = vi.fn().mockResolvedValue(undefined);
+    const synchronize = createRuleSynchronizer({
+      loadState: vi.fn().mockResolvedValue(state),
+      getDynamicRules: vi.fn(async () => [...dynamicStore]),
+      updateDynamicRules,
+      getSessionRules: vi.fn(async () => [...sessionStore]),
+      updateSessionRules,
+      setBadgeText,
+      setBadgeBackgroundColor,
+    });
+
+    await synchronize();
+    await synchronize();
+    await synchronize();
+
+    expect(updateDynamicRules).toHaveBeenCalledTimes(1);
+    expect(updateSessionRules).not.toHaveBeenCalled();
+    expect(setBadgeText).toHaveBeenCalledTimes(1);
+    expect(setBadgeBackgroundColor).toHaveBeenCalledTimes(1);
+  });
+
+  it('removes stale dynamic rules when switching to session-only rules and updates badge on count change', async () => {
+    const dynamicState = createState('X-Global');
+    const sessionState = createState('X-Scoped');
+    sessionState.groups[0].browserFilters = [
+      { id: 'scope-1', enabled: true, type: 'tab', scopeId: 9, label: 'Tab 9' },
+    ];
+    const dynamicStore: chrome.declarativeNetRequest.Rule[] = [];
+    const sessionStore: chrome.declarativeNetRequest.Rule[] = [];
+    const updateDynamicRules = vi.fn(
+      async (options: chrome.declarativeNetRequest.UpdateRuleOptions) => {
+        const removed = new Set(options.removeRuleIds || []);
+        const kept = dynamicStore.filter((rule) => !removed.has(rule.id));
+        dynamicStore.splice(0, dynamicStore.length, ...kept, ...(options.addRules || []));
+      },
+    );
+    const updateSessionRules = vi.fn(
+      async (options: chrome.declarativeNetRequest.UpdateRuleOptions) => {
+        const removed = new Set(options.removeRuleIds || []);
+        const kept = sessionStore.filter((rule) => !removed.has(rule.id));
+        sessionStore.splice(0, sessionStore.length, ...kept, ...(options.addRules || []));
+      },
+    );
+    const setBadgeText = vi.fn().mockResolvedValue(undefined);
+    const synchronize = createRuleSynchronizer({
+      loadState: vi.fn().mockResolvedValue(dynamicState),
+      getDynamicRules: vi.fn(async () => [...dynamicStore]),
+      updateDynamicRules,
+      getSessionRules: vi.fn(async () => [...sessionStore]),
+      updateSessionRules,
+      setBadgeText,
+      setBadgeBackgroundColor: vi.fn().mockResolvedValue(undefined),
+    });
+
+    await synchronize(dynamicState);
+    await synchronize(sessionState);
+
+    expect(updateDynamicRules).toHaveBeenCalledTimes(2);
+    expect(updateDynamicRules.mock.calls[1][0]).toEqual({ removeRuleIds: [1], addRules: [] });
+    expect(updateSessionRules).toHaveBeenCalledTimes(1);
+    expect(sessionStore).toHaveLength(1);
+    // Rule count stayed 1 so badge text should not be rewritten unnecessarily
+    expect(setBadgeText).toHaveBeenCalledTimes(1);
+
+    // Disable all rules -> badge text clears
+    const disabledState = createState('X-Disabled');
+    disabledState.groups[0].enabled = false;
+    await synchronize(disabledState);
+    expect(setBadgeText).toHaveBeenCalledTimes(2);
+    expect(setBadgeText).toHaveBeenLastCalledWith({ text: '' });
   });
 
   it('applies resolved regex chunks from resolveContext and updates the badge count', async () => {

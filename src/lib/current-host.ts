@@ -4,10 +4,17 @@ export async function getCurrentHostRegex(): Promise<string> {
 }
 
 export function hostToUrlRegex(host: string): string {
-  const normalized = host
-    .trim()
-    .replace(/^\.+|\.+$/g, '')
-    .toLowerCase();
+  const trimmed = host.trim();
+  if (!trimmed) return '';
+
+  const bracketedIpv6 = trimmed.startsWith('[') && trimmed.endsWith(']');
+  if (bracketedIpv6 || trimmed.includes(':')) {
+    const rawIpv6 = bracketedIpv6 ? trimmed.slice(1, -1).trim() : trimmed;
+    if (!rawIpv6 || !rawIpv6.includes(':')) return '';
+    return `^https?://\\[${escapeRegex(rawIpv6.toLowerCase())}\\](?::[0-9]+)?(?:/|$)`;
+  }
+
+  const normalized = trimmed.replace(/^\.+|\.+$/g, '').toLowerCase();
   if (!normalized) return '';
 
   const escapedHost = normalized.split('.').map(escapeRegex).join('\\.');

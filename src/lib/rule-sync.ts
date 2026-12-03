@@ -12,11 +12,22 @@ type RuleSynchronizerDependencies = {
   resolveContext?: (state: HeaderState) => Promise<RuleCompilationContext>;
 };
 
+const BADGE_BACKGROUND_COLOR = '#0f62fe';
+
+type BadgeCache = {
+  text: string | undefined;
+  color: string | undefined;
+};
+
 export function createRuleSynchronizer(dependencies: RuleSynchronizerDependencies) {
   let pending: Promise<void> = Promise.resolve();
+  const badgeCache: BadgeCache = {
+    text: undefined,
+    color: undefined,
+  };
 
   return function synchronizeRules(state?: HeaderState): Promise<SaveResult> {
-    const refresh = pending.then(() => refreshDynamicRules(dependencies, state));
+    const refresh = pending.then(() => refreshDynamicRules(dependencies, badgeCache, state));
     pending = refresh.then(
       () => undefined,
       () => undefined,
@@ -27,6 +38,7 @@ export function createRuleSynchronizer(dependencies: RuleSynchronizerDependencie
 
 async function refreshDynamicRules(
   dependencies: RuleSynchronizerDependencies,
+  badgeCache: BadgeCache,
   providedState?: HeaderState,
 ): Promise<SaveResult> {
   const state = providedState ?? (await dependencies.loadState());
@@ -37,23 +49,63 @@ async function refreshDynamicRules(
   const enabledRuleCount = rules.length;
   const currentRules = await dependencies.getDynamicRules();
 
-  await dependencies.updateDynamicRules({
-    removeRuleIds: currentRules.map((rule) => rule.id),
-    addRules: dynamicRules,
-  });
+  if (!areRuleSetsEqual(currentRules, dynamicRules)) {
+    await dependencies.updateDynamicRules({
+      removeRuleIds: currentRules.map((rule) => rule.id),
+      addRules: dynamicRules,
+    });
+  }
+
   if (dependencies.getSessionRules && dependencies.updateSessionRules) {
     const currentSessionRules = await dependencies.getSessionRules();
-    await dependencies.updateSessionRules({
-      removeRuleIds: currentSessionRules.map((rule) => rule.id),
-      addRules: sessionRules,
-    });
+    if (!areRuleSetsEqual(currentSessionRules, sessionRules)) {
+      await dependencies.updateSessionRules({
+        removeRuleIds: currentSessionRules.map((rule) => rule.id),
+        addRules: sessionRules,
+      });
+    }
   } else if (sessionRules.length) {
     throw new Error('Browser scope filters require session rule support.');
   }
-  await dependencies.setBadgeText({
-    text: enabledRuleCount ? String(enabledRuleCount) : '',
-  });
-  await dependencies.setBadgeBackgroundColor({ color: '#0f62fe' });
+
+  const nextBadgeText = enabledRuleCount ? String(enabledRuleCount) : '';
+  if (nextBadgeText !== badgeCache.text) {
+    await dependencies.setBadgeText({ text: nextBadgeText });
+    badgeCache.text = nextBadgeText;
+  }
+  if (badgeCache.color !== BADGE_BACKGROUND_COLOR) {
+    await dependencies.setBadgeBackgroundColor({ color: BADGE_BACKGROUND_COLOR });
+    badgeCache.color = BADGE_BACKGROUND_COLOR;
+  }
 
   return { ok: true, ruleCount: enabledRuleCount };
+}
+
+function areRuleSetsEqual(
+  current: chrome.declarativeNetRequest.Rule[],
+  next: chrome.declarativeNetRequest.Rule[],
+): boolean {
+  if (current.length !== next.length) return false;
+  if (current.length === 0) return true;
+
+  const sortedCurrent = [...current].sort((left, right) => left.id - right.id);
+  const sortedNext = [...next].sort((left, right) => left.id - right.id);
+  return (
+    JSON.stringify(canonicalizeValue(sortedCurrent)) ===
+    JSON.stringify(canonicalizeValue(sortedNext))
+  );
+}
+
+function canonicalizeValue(value: unknown): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => canonicalizeValue(item));
+  }
+  if (value && typeof value === 'object') {
+    const entries = Object.entries(value as Record<string, unknown>)
+      .filter(([, entryValue]) => entryValue !== undefined)
+      .sort(([leftKey], [rightKey]) => leftKey.localeCompare(rightKey))
+      .map(([key, entryValue]) => [key, canonicalizeValue(entryValue)] as const);
+    return Object.fromEntries(entries);
+  }
+  return value;
 }

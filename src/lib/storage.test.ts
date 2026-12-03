@@ -1,11 +1,18 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_RESOURCE_TYPES } from './resource-types';
 import {
+  getSyncChunkKey,
+  HEADER_STATE_STORAGE_KEY,
+  HEADER_STATE_SYNC_META_KEY,
   loadHeaderDraft,
+  loadHeaderState,
   normalizeHeaderState,
+  persistCommittedHeaderState,
   persistHeaderDraft,
   saveHeaderState,
+  splitSyncChunks,
   subscribeHeaderState,
+  SYNC_CHUNK_MAX_BYTES,
 } from './storage';
 
 afterEach(() => {
@@ -225,6 +232,33 @@ describe('normalizeHeaderState', () => {
       sourcePattern: '^https://old/(.*)$',
     });
   });
+
+  it('preserves empty domainFilters rows so disabled or in-progress rows are not dropped', () => {
+    const state = normalizeHeaderState({
+      activeGroupId: 'g1',
+      groups: [
+        {
+          id: 'g1',
+          name: 'Profile',
+          enabled: true,
+          requestHeaders: [],
+          responseHeaders: [],
+          filters: [],
+          domainFilters: [
+            { id: 'd-empty', enabled: false, domain: '', excluded: false, target: 'request' },
+            { id: 'd-ws', enabled: true, domain: '   ', excluded: true, target: 'tab' },
+          ],
+          redirects: [],
+          resourceTypes: DEFAULT_RESOURCE_TYPES,
+        },
+      ],
+    });
+
+    expect(state.groups[0].domainFilters).toEqual([
+      { id: 'd-empty', enabled: false, domain: '', excluded: false, target: 'request' },
+      { id: 'd-ws', enabled: true, domain: '   ', excluded: true, target: 'tab' },
+    ]);
+  });
 });
 
 describe('subscribeHeaderState', () => {
@@ -384,6 +418,259 @@ describe('header drafts', () => {
     });
   });
 });
+
+describe('chunked chrome.storage.sync', () => {
+  it('splits large UTF-8 / emoji states into <=6000-byte chunks and round-trips via loadHeaderState', async () => {
+    const { localStore, syncStore } = stubInMemoryChromeStorage();
+    const largeHeaders = Array.from({ length: 120 }, (_, index) => ({
+      id: `h-${index}`,
+      enabled: true,
+      name: `X-Header-${index}`,
+      value: `🚀中文-value-"quoted"\\slash-${'a'.repeat(120)}-${index}`,
+      operation: 'set' as const,
+    }));
+    const state = normalizeHeaderState({
+      activeGroupId: 'g1',
+      syncEnabled: true,
+      groups: [
+        {
+          id: 'g1',
+          name: 'Large Profile',
+          enabled: true,
+          requestHeaders: largeHeaders,
+          responseHeaders: [],
+          filters: [],
+          redirects: [],
+          resourceTypes: DEFAULT_RESOURCE_TYPES,
+        },
+      ],
+    });
+
+    await persistCommittedHeaderState(state, { sourceId: 'editor-sync' });
+
+    const meta = syncStore[HEADER_STATE_SYNC_META_KEY] as {
+      chunked: boolean;
+      chunkCount: number;
+    };
+    expect(meta?.chunked).toBe(true);
+    expect(meta.chunkCount).toBeGreaterThan(2);
+    expect(syncStore[HEADER_STATE_STORAGE_KEY]).toBeUndefined();
+
+    const encoder = new TextEncoder();
+    for (let i = 0; i < meta.chunkCount; i += 1) {
+      const key = getSyncChunkKey(i);
+      const chunk = syncStore[key] as string;
+      expect(typeof chunk).toBe('string');
+      // Verify item size (key + JSON stringified value) stays strictly <= 6000 bytes
+      const itemBytes =
+        encoder.encode(key).byteLength + encoder.encode(JSON.stringify(chunk)).byteLength;
+      expect(itemBytes).toBeLessThanOrEqual(SYNC_CHUNK_MAX_BYTES);
+      // Verify no lone surrogate at chunk boundaries
+      const firstCode = chunk.charCodeAt(0);
+      const lastCode = chunk.charCodeAt(chunk.length - 1);
+      expect(firstCode < 0xdc00 || firstCode > 0xdfff).toBe(true);
+      expect(lastCode < 0xd800 || lastCode > 0xdbff).toBe(true);
+    }
+
+    // Clear local to prove loadHeaderState reads from chunked sync
+    delete localStore[HEADER_STATE_STORAGE_KEY];
+    await expect(loadHeaderState()).resolves.toEqual(state);
+  });
+
+  it('reads legacy single-key mHeaderState from sync for backwards compatibility', async () => {
+    const { syncStore } = stubInMemoryChromeStorage();
+    const legacyState = normalizeHeaderState({
+      activeGroupId: 'g1',
+      syncEnabled: true,
+      groups: [
+        {
+          id: 'g1',
+          name: 'Legacy Sync',
+          enabled: true,
+          requestHeaders: [],
+          responseHeaders: [],
+          filters: [],
+          redirects: [],
+          resourceTypes: ['xmlhttprequest'],
+        },
+      ],
+    });
+    syncStore[HEADER_STATE_STORAGE_KEY] = { version: 2, state: legacyState };
+
+    await expect(loadHeaderState()).resolves.toEqual(legacyState);
+  });
+
+  it('cleans up stale tail chunks on shrink and all chunk keys when sync is disabled', async () => {
+    const { syncStore } = stubInMemoryChromeStorage();
+    const largeState = normalizeHeaderState({
+      activeGroupId: 'g1',
+      syncEnabled: true,
+      groups: [
+        {
+          id: 'g1',
+          name: 'Large',
+          enabled: true,
+          requestHeaders: Array.from({ length: 100 }, (_, i) => ({
+            id: `h-${i}`,
+            enabled: true,
+            name: `X-Big-${i}`,
+            value: 'v'.repeat(120),
+            operation: 'set' as const,
+          })),
+          responseHeaders: [],
+          filters: [],
+          redirects: [],
+          resourceTypes: DEFAULT_RESOURCE_TYPES,
+        },
+      ],
+    });
+    syncStore[HEADER_STATE_STORAGE_KEY] = { version: 2, state: largeState };
+
+    await persistCommittedHeaderState(largeState);
+    const largeCount = (syncStore[HEADER_STATE_SYNC_META_KEY] as { chunkCount: number }).chunkCount;
+    expect(largeCount).toBeGreaterThan(2);
+    expect(syncStore[HEADER_STATE_STORAGE_KEY]).toBeUndefined();
+
+    // Shrink to small state (1 chunk)
+    const smallState = normalizeHeaderState({
+      activeGroupId: 'g1',
+      syncEnabled: true,
+      groups: [
+        {
+          id: 'g1',
+          name: 'Small',
+          enabled: true,
+          requestHeaders: [],
+          responseHeaders: [],
+          filters: [],
+          redirects: [],
+          resourceTypes: DEFAULT_RESOURCE_TYPES,
+        },
+      ],
+    });
+    await persistCommittedHeaderState(smallState);
+
+    expect((syncStore[HEADER_STATE_SYNC_META_KEY] as { chunkCount: number }).chunkCount).toBe(1);
+    expect(syncStore[getSyncChunkKey(0)]).toBeDefined();
+    for (let i = 1; i < largeCount; i += 1) {
+      expect(syncStore[getSyncChunkKey(i)]).toBeUndefined();
+    }
+
+    // Disable sync: remove meta and all chunks
+    await persistCommittedHeaderState({ ...smallState, syncEnabled: false });
+    expect(syncStore[HEADER_STATE_SYNC_META_KEY]).toBeUndefined();
+    expect(syncStore[getSyncChunkKey(0)]).toBeUndefined();
+    expect(syncStore[HEADER_STATE_STORAGE_KEY]).toBeUndefined();
+  });
+
+  it('reassembles chunked sync storage.onChanged updates and ignores torn partial chunks', async () => {
+    const { syncStore, emitChange } = stubInMemoryChromeStorage();
+    const listener = vi.fn();
+    subscribeHeaderState(listener);
+
+    const syncedState = normalizeHeaderState({
+      activeGroupId: 'g1',
+      syncEnabled: true,
+      groups: [
+        {
+          id: 'g1',
+          name: 'Remote Chunked',
+          enabled: true,
+          requestHeaders: Array.from({ length: 80 }, (_, i) => ({
+            id: `h-${i}`,
+            enabled: true,
+            name: `X-Sync-${i}`,
+            value: 'x'.repeat(120),
+            operation: 'set' as const,
+          })),
+          responseHeaders: [],
+          filters: [],
+          redirects: [],
+          resourceTypes: DEFAULT_RESOURCE_TYPES,
+        },
+      ],
+    });
+
+    // Write chunked payload manually to simulate remote sync arrival
+    const envelope = { version: 2 as const, sourceId: 'remote-device', state: syncedState };
+    const serialized = JSON.stringify(envelope);
+    const chunks = splitSyncChunks(serialized);
+    expect(chunks.length).toBeGreaterThan(1);
+
+    // Partial arrival (meta + chunk 0 only -> missing remaining chunks): must NOT emit!
+    syncStore[HEADER_STATE_SYNC_META_KEY] = {
+      version: 2,
+      chunked: true,
+      chunkCount: chunks.length,
+      sourceId: 'remote-device',
+    };
+    syncStore[getSyncChunkKey(0)] = chunks[0];
+    emitChange(
+      {
+        [HEADER_STATE_SYNC_META_KEY]: { newValue: syncStore[HEADER_STATE_SYNC_META_KEY] },
+        [getSyncChunkKey(0)]: { newValue: chunks[0] },
+      },
+      'sync',
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(listener).not.toHaveBeenCalled();
+
+    // Remaining chunks arrive -> listener fires with full reassembled state
+    const finalChanges: Record<string, chrome.storage.StorageChange> = {};
+    for (let i = 1; i < chunks.length; i += 1) {
+      const key = getSyncChunkKey(i);
+      syncStore[key] = chunks[i];
+      finalChanges[key] = { newValue: chunks[i] };
+    }
+    emitChange(finalChanges, 'sync');
+
+    await vi.waitFor(() => expect(listener).toHaveBeenCalledTimes(1));
+    expect(listener).toHaveBeenCalledWith(syncedState, { sourceId: 'remote-device' });
+  });
+});
+
+function stubInMemoryChromeStorage() {
+  const localStore: Record<string, unknown> = {};
+  const syncStore: Record<string, unknown> = {};
+  const listeners = new Set<
+    (changes: Record<string, chrome.storage.StorageChange>, areaName: string) => void
+  >();
+
+  const makeArea = (store: Record<string, unknown>) => ({
+    get: vi.fn(async (keys: string | string[] | null) => {
+      if (keys === null) return { ...store };
+      const list = Array.isArray(keys) ? keys : [keys];
+      return Object.fromEntries(list.map((key) => [key, store[key]]));
+    }),
+    set: vi.fn(async (items: Record<string, unknown>) => {
+      Object.assign(store, items);
+    }),
+    remove: vi.fn(async (keys: string | string[]) => {
+      const list = Array.isArray(keys) ? keys : [keys];
+      for (const key of list) delete store[key];
+    }),
+  });
+
+  vi.stubGlobal('chrome', {
+    storage: {
+      local: makeArea(localStore),
+      sync: makeArea(syncStore),
+      onChanged: {
+        addListener: vi.fn((fn) => listeners.add(fn)),
+        removeListener: vi.fn((fn) => listeners.delete(fn)),
+      },
+    },
+  });
+
+  return {
+    localStore,
+    syncStore,
+    emitChange: (changes: Record<string, chrome.storage.StorageChange>, areaName: string) => {
+      listeners.forEach((fn) => fn(changes, areaName));
+    },
+  };
+}
 
 function stubChromeStorageChanges() {
   let listener:
