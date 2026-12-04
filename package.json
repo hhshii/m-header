@@ -11,7 +11,7 @@
     "icons": "bun scripts/generate-icons.mjs",
     "build": "vp build",
     "pack": "node scripts/pack-extension.mjs",
-    "check": "vp check && svelte-check --tsconfig ./tsconfig.json --tsgo",
+    "check": "vp check && svelte-check --tsconfig ./tsconfig.json --tsgo && node scripts/check-invariants.mjs",
     "test": "vp test --run"
   },
   "dependencies": {

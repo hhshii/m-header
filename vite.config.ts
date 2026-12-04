@@ -35,6 +35,31 @@ export default defineConfig({
     options: {
       typeAware: true,
     },
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            {
+              name: 'lucide-svelte',
+              message: 'Use deep @lucide/svelte/icons/<name> imports instead of lucide-svelte.',
+            },
+            {
+              name: '@lucide/svelte',
+              message: 'Use deep @lucide/svelte/icons/<name> imports to keep Vite transforms fast.',
+            },
+            {
+              name: 'tailwind-variants',
+              message: 'Use typed plain-object variant maps instead of tailwind-variants.',
+            },
+            {
+              name: 'tailwind-merge',
+              message: 'Use clsx via @/lib/utils instead of tailwind-merge.',
+            },
+          ],
+        },
+      ],
+    },
   },
   fmt: {
     ignorePatterns: [

@@ -1,5 +1,6 @@
 import { isRequestHeaderAppendSupported } from './dnr';
-import type { HeaderState, RequestHeaderEntry } from './types';
+import { isRegexFilterTarget } from './regex-filters';
+import type { HeaderState, RequestHeaderEntry, UrlFilter } from './types';
 
 export type ValidationIssue = {
   groupId: string;
@@ -22,14 +23,7 @@ export function validateHeaderState(state: HeaderState): ValidationIssue[] {
     validateHeaders(group.id, group.requestHeaders, 'request', issues);
     validateHeaders(group.id, group.responseHeaders, 'response', issues);
 
-    for (const filter of group.filters) {
-      if (!filter.enabled) continue;
-      if (!filter.pattern.trim()) {
-        issues.push(issue(group.id, filter.id, 'Enter a URL pattern.'));
-      } else if (filter.matchType === 'regex' && !isValidRegex(filter.pattern)) {
-        issues.push(issue(group.id, filter.id, 'Enter a valid regular expression.'));
-      }
-    }
+    validateUrlFilters(group.id, group.filters, issues);
 
     for (const filter of group.domainFilters || []) {
       if (!filter.enabled) continue;
@@ -100,6 +94,20 @@ export function validateHeaderState(state: HeaderState): ValidationIssue[] {
   }
 
   return issues;
+}
+
+function validateUrlFilters(groupId: string, filters: UrlFilter[], issues: ValidationIssue[]) {
+  for (const filter of filters) {
+    if (!filter.enabled) continue;
+    if (!filter.pattern.trim()) {
+      issues.push(issue(groupId, filter.id, 'Enter a URL pattern.'));
+    } else if (
+      isRegexFilterTarget(filter.pattern, filter.matchType) &&
+      !isValidRegex(filter.pattern)
+    ) {
+      issues.push(issue(groupId, filter.id, 'Enter a valid regular expression.'));
+    }
+  }
 }
 
 function validateHeaders(

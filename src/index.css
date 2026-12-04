@@ -1,4 +1,4 @@
-@import 'tailwindcss';
+@import 'tailwindcss' source('../src');
 
 /* Match the persisted extension theme rather than OS dark mode alone. */
 @custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
