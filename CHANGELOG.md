@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.1](https://github.com/hhshii/m-header/compare/v0.5.0...v0.5.1) (2026-12-04)
+
+
+### Bug Fixes
+
+* scope Tailwind CSS scanning, harden URL filter validation, and enforce repo invariants ([c6359d3](https://github.com/hhshii/m-header/commit/c6359d3c46187cae218577ef5a0c31817f84a7b0))
+
 ## [0.5.0](https://github.com/hhshii/m-header/compare/v0.4.1...v0.5.0) (2026-12-03)
 
 
