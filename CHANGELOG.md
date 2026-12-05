@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.2](https://github.com/hhshii/m-header/compare/v0.5.1...v0.5.2) (2026-12-05)
+
+
+### Bug Fixes
+
+* **ui:** clarify popup actions and page status ([1b427aa](https://github.com/hhshii/m-header/commit/1b427aa5f2056224db90f9b0cbb3c63a25fa4ef5))
+
 ## [0.5.1](https://github.com/hhshii/m-header/compare/v0.5.0...v0.5.1) (2026-12-04)
 
 
