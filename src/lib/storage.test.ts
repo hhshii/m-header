@@ -1,368 +1,166 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { DEFAULT_RESOURCE_TYPES } from './resource-types';
 import {
   getSyncChunkKey,
   HEADER_STATE_STORAGE_KEY,
   HEADER_STATE_SYNC_META_KEY,
   loadHeaderDraft,
   loadHeaderState,
+  mergePortableState,
   normalizeHeaderState,
+  parsePortableState,
   persistCommittedHeaderState,
   persistHeaderDraft,
   saveHeaderState,
   splitSyncChunks,
+  stringifyPortableState,
   subscribeHeaderState,
   SYNC_CHUNK_MAX_BYTES,
 } from './storage';
+import { ck, dom, flt, hdr, mkGroup, mkState, rdr, stubChromeStorage } from './test-helpers';
+import { DEFAULT_RESOURCE_TYPES } from './types';
 
-afterEach(() => {
-  vi.unstubAllGlobals();
-});
+afterEach(() => vi.unstubAllGlobals());
 
 describe('normalizeHeaderState', () => {
-  it('loads the versioned storage envelope used to identify the writing editor', () => {
-    const state = normalizeHeaderState({
-      version: 1,
-      sourceId: 'editor-1',
-      state: {
-        activeGroupId: 'g1',
-        groups: [
-          {
-            id: 'g1',
-            name: 'Stored',
-            enabled: true,
-            requestHeaders: [],
-            responseHeaders: [],
-            filters: [],
-            redirects: [],
-            resourceTypes: ['xmlhttprequest'],
-          },
-        ],
-      },
-    });
+  it('unwraps envelopes, migrates legacy headers, and preserves v2 fields and empty domain rows', () => {
+    expect(
+      normalizeHeaderState({
+        version: 1,
+        sourceId: 'e1',
+        state: mkState({ name: 'Stored', resourceTypes: ['xmlhttprequest'] }),
+      }).groups[0].name,
+    ).toBe('Stored');
 
-    expect(state.groups[0].name).toBe('Stored');
-  });
-
-  it('migrates legacy headers into requestHeaders and creates local responseHeaders', () => {
-    const state = normalizeHeaderState({
+    const legacy = normalizeHeaderState({
       activeGroupId: 'g1',
       groups: [
         {
           id: 'g1',
           name: 'Legacy',
           enabled: true,
-          headers: [
-            {
-              id: 'h1',
-              enabled: true,
-              name: 'X-Legacy',
-              value: 'yes',
-              operation: 'append',
-            },
-          ],
+          headers: [hdr('X-Legacy', 'yes', { operation: 'append' })],
           filters: [],
         },
       ],
     });
-
-    expect(state.groups[0].requestHeaders).toEqual([
-      {
-        id: 'h1',
-        enabled: true,
-        name: 'X-Legacy',
-        value: 'yes',
-        operation: 'append',
-      },
-    ]);
-    expect(state.groups[0].responseHeaders).toEqual([]);
-    expect(state.groups[0].resourceTypes).toEqual(DEFAULT_RESOURCE_TYPES);
-  });
-
-  it('keeps response header entries when loading new local state', () => {
-    const state = normalizeHeaderState({
-      activeGroupId: 'g1',
-      groups: [
-        {
-          id: 'g1',
-          name: 'Profile 1',
-          enabled: true,
-          requestHeaders: [],
-          responseHeaders: [
-            {
-              id: 'rh1',
-              enabled: false,
-              name: 'X-Response',
-              value: 'local',
-              operation: 'set',
-            },
-          ],
-          filters: [],
-          redirects: [],
-          resourceTypes: ['xmlhttprequest'],
-        },
-      ],
+    expect(legacy.groups[0]).toMatchObject({
+      requestHeaders: [hdr('X-Legacy', 'yes', { operation: 'append' })],
+      responseHeaders: [],
+      resourceTypes: DEFAULT_RESOURCE_TYPES,
     });
 
-    expect(state.groups[0].responseHeaders).toEqual([
-      {
-        id: 'rh1',
-        enabled: false,
-        name: 'X-Response',
-        value: 'local',
-        operation: 'set',
-      },
-    ]);
-    expect(state.groups[0].resourceTypes).toEqual(['xmlhttprequest']);
-  });
-
-  it('keeps local redirect entries when loading new state', () => {
-    const state = normalizeHeaderState({
-      activeGroupId: 'g1',
-      groups: [
-        {
-          id: 'g1',
-          name: 'Profile 1',
-          enabled: true,
-          requestHeaders: [],
-          responseHeaders: [],
-          filters: [],
-          redirects: [
-            {
-              id: 'r1',
-              enabled: true,
-              targetUrl: 'https://example.org/replacement',
-            },
-          ],
-          resourceTypes: [],
-        },
-      ],
+    const resp = normalizeHeaderState(
+      mkState({
+        responseHeaders: [hdr('X-Response', 'local', { id: 'rh1', enabled: false })],
+        resourceTypes: ['xmlhttprequest'],
+      }),
+    );
+    expect(resp.groups[0]).toMatchObject({
+      responseHeaders: [hdr('X-Response', 'local', { id: 'rh1', enabled: false })],
+      resourceTypes: ['xmlhttprequest'],
     });
 
-    expect(state.groups[0].redirects).toEqual([
-      {
-        id: 'r1',
-        enabled: true,
-        targetUrl: 'https://example.org/replacement',
-      },
-    ]);
-    expect(state.groups[0].resourceTypes).toEqual([]);
-  });
+    const redir = normalizeHeaderState(
+      mkState({ redirects: [rdr('https://example.org/replacement')], resourceTypes: [] }),
+    );
+    expect(redir.groups[0]).toMatchObject({
+      redirects: [rdr('https://example.org/replacement')],
+      resourceTypes: [],
+    });
 
-  it('normalizes the complete v2 profile schema while preserving legacy filters', () => {
-    const state = normalizeHeaderState({
+    const doms = [
+      dom('', { id: 'd-empty', enabled: false }),
+      dom('   ', { id: 'd-ws', excluded: true, target: 'tab' }),
+    ];
+    expect(normalizeHeaderState(mkState({ domainFilters: doms })).groups[0].domainFilters).toEqual(
+      doms,
+    );
+
+    const v2 = normalizeHeaderState({
       version: 2,
-      state: {
-        activeGroupId: 'g1',
-        syncEnabled: true,
-        groups: [
-          {
-            id: 'g1',
-            name: 'Advanced',
-            enabled: true,
-            requestHeaders: [
-              {
-                id: 'h1',
-                enabled: true,
-                name: 'X-Empty',
-                value: '',
-                operation: 'set',
-                allowEmptyValue: true,
-              },
-            ],
-            responseHeaders: [],
-            filters: [
-              { id: 'f1', enabled: true, pattern: '^https://example', matchType: 'regex' },
-              { id: 'f2', enabled: true, pattern: 'api.example.com' },
-            ],
-            domainFilters: [
-              {
-                id: 'd1',
-                enabled: true,
-                domain: 'api.example.com',
-                excluded: false,
-                target: 'request',
-              },
-            ],
-            browserFilters: [
-              { id: 'b1', enabled: true, type: 'tab', scopeId: 42, label: 'Current tab' },
-            ],
-            requestMethods: ['get', 'post', 'invalid'],
-            requestCookies: [
-              {
-                id: 'c1',
-                enabled: true,
-                name: 'session',
-                value: 'local',
-                attributes: '',
-                operation: 'append',
-              },
-            ],
-            responseCookies: [],
-            cspDirectives: [{ id: 'csp1', enabled: true, name: 'default-src', value: "'self'" }],
-            redirects: [
-              {
-                id: 'r1',
-                enabled: true,
-                sourcePattern: '^https://old/(.*)$',
-                sourceType: 'regex',
-                targetUrl: 'https://new/\\1',
-              },
-            ],
-            resourceTypes: ['xmlhttprequest'],
-            autoOffAt: 123456,
-          },
-        ],
-      },
+      state: mkState(
+        {
+          name: 'Advanced',
+          requestHeaders: [hdr('X-Empty', '', { allowEmptyValue: true })],
+          filters: [
+            flt('^https://example', { matchType: 'regex' }),
+            flt('api.example.com', { id: 'f2' }),
+          ],
+          domainFilters: [dom('api.example.com')],
+          browserFilters: [
+            { id: 'b1', enabled: true, type: 'tab', scopeId: 42, label: 'Current tab' },
+          ],
+          requestMethods: ['get', 'post', 'invalid' as never],
+          requestCookies: [ck('session')],
+          cspDirectives: [{ id: 'csp1', enabled: true, name: 'default-src', value: "'self'" }],
+          redirects: [
+            rdr('https://new/\\1', { sourcePattern: '^https://old/(.*)$', sourceType: 'regex' }),
+          ],
+          resourceTypes: ['xmlhttprequest'],
+          autoOffAt: 123456,
+        },
+        { syncEnabled: true },
+      ),
     });
-
-    expect(state.syncEnabled).toBe(true);
-    expect(state.groups[0]).toMatchObject({
+    expect(v2.syncEnabled).toBe(true);
+    expect(v2.groups[0]).toMatchObject({
       requestHeaders: [{ allowEmptyValue: true }],
       filters: [{ matchType: 'regex' }, { matchType: 'contains' }],
       requestMethods: ['get', 'post'],
       autoOffAt: 123456,
+      redirects: [{ sourceType: 'regex', sourcePattern: '^https://old/(.*)$' }],
     });
-    expect(state.groups[0].domainFilters).toHaveLength(1);
-    expect(state.groups[0].browserFilters).toHaveLength(1);
-    expect(state.groups[0].requestCookies).toHaveLength(1);
-    expect(state.groups[0].cspDirectives).toHaveLength(1);
-    expect(state.groups[0].redirects[0]).toMatchObject({
-      sourceType: 'regex',
-      sourcePattern: '^https://old/(.*)$',
-    });
-  });
-
-  it('preserves empty domainFilters rows so disabled or in-progress rows are not dropped', () => {
-    const state = normalizeHeaderState({
-      activeGroupId: 'g1',
-      groups: [
-        {
-          id: 'g1',
-          name: 'Profile',
-          enabled: true,
-          requestHeaders: [],
-          responseHeaders: [],
-          filters: [],
-          domainFilters: [
-            { id: 'd-empty', enabled: false, domain: '', excluded: false, target: 'request' },
-            { id: 'd-ws', enabled: true, domain: '   ', excluded: true, target: 'tab' },
-          ],
-          redirects: [],
-          resourceTypes: DEFAULT_RESOURCE_TYPES,
-        },
-      ],
-    });
-
-    expect(state.groups[0].domainFilters).toEqual([
-      { id: 'd-empty', enabled: false, domain: '', excluded: false, target: 'request' },
-      { id: 'd-ws', enabled: true, domain: '   ', excluded: true, target: 'tab' },
-    ]);
+    expect([
+      v2.groups[0].domainFilters?.length,
+      v2.groups[0].browserFilters?.length,
+      v2.groups[0].requestCookies?.length,
+      v2.groups[0].cspDirectives?.length,
+    ]).toEqual([1, 1, 1, 1]);
   });
 });
 
-describe('subscribeHeaderState', () => {
-  it('emits normalized state and source for local and sync changes to the extension storage key', () => {
-    const { emit } = stubChromeStorageChanges();
+describe('subscribeHeaderState, saveHeaderState & drafts', () => {
+  it('emits local/sync state changes, cleans up listeners, applies before saving, and restores drafts', async () => {
+    const { emitChange, addListener, removeListener } = stubChromeStorage();
     const listener = vi.fn();
-    subscribeHeaderState(listener);
-    const storedState = {
-      activeGroupId: 'g1',
-      groups: [
-        {
-          id: 'g1',
-          name: 'Remote',
-          enabled: true,
-          requestHeaders: [],
-          responseHeaders: [],
-          filters: [],
-          redirects: [],
-          resourceTypes: ['xmlhttprequest'],
-        },
-      ],
-    };
-
-    emit({ unrelated: { newValue: storedState } }, 'local');
-    emit({ mHeaderState: { newValue: storedState } }, 'sync');
-    emit(
-      {
-        mHeaderState: {
-          newValue: { version: 1, sourceId: 'editor-2', state: storedState },
-        },
-      },
+    const unsub = subscribeHeaderState(listener);
+    const stored = mkState({ name: 'Remote', resourceTypes: ['xmlhttprequest'] });
+    emitChange({ unrelated: { newValue: stored } }, 'local');
+    emitChange({ mHeaderState: { newValue: stored } }, 'sync');
+    emitChange(
+      { mHeaderState: { newValue: { version: 1, sourceId: 'editor-2', state: stored } } },
       'local',
     );
-
     expect(listener).toHaveBeenCalledTimes(2);
-    expect(listener).toHaveBeenLastCalledWith(normalizeHeaderState(storedState), {
+    expect(listener).toHaveBeenLastCalledWith(normalizeHeaderState(stored), {
       sourceId: 'editor-2',
     });
-  });
+    unsub();
+    expect(removeListener).toHaveBeenCalledWith(addListener.mock.calls[0][0]);
 
-  it('removes its Chrome storage listener during cleanup', () => {
-    const { addedListener, removeListener } = stubChromeStorageChanges();
+    const draft = mkState({
+      name: 'Draft',
+      domainFilters: [dom('', { id: 'domain-empty' })],
+      resourceTypes: ['xmlhttprequest'],
+    });
+    await persistHeaderDraft(draft, { sourceId: 'popup-1' });
+    await expect(loadHeaderDraft()).resolves.toEqual({ sourceId: 'popup-1', state: draft });
 
-    const unsubscribe = subscribeHeaderState(vi.fn());
-    unsubscribe();
-
-    expect(removeListener).toHaveBeenCalledWith(addedListener());
-  });
-});
-
-describe('saveHeaderState', () => {
-  it('applies rules before writing a source-aware envelope', async () => {
     const set = vi.fn().mockResolvedValue(undefined);
     const sendMessage = vi.fn().mockResolvedValue({ ok: true, ruleCount: 2 });
-    vi.stubGlobal('chrome', {
-      storage: { local: { set } },
-      runtime: { sendMessage },
+    vi.stubGlobal('chrome', { storage: { local: { set } }, runtime: { sendMessage } });
+    const state = normalizeHeaderState(
+      mkState({ name: 'Saved', resourceTypes: ['xmlhttprequest'] }),
+    );
+    expect(await saveHeaderState(state, { sourceId: 'editor-1' })).toEqual({
+      ok: true,
+      ruleCount: 2,
+      error: undefined,
     });
-    const state = normalizeHeaderState({
-      activeGroupId: 'g1',
-      groups: [
-        {
-          id: 'g1',
-          name: 'Saved',
-          enabled: true,
-          requestHeaders: [],
-          responseHeaders: [],
-          filters: [],
-          redirects: [],
-          resourceTypes: ['xmlhttprequest'],
-        },
-      ],
-    });
-
-    const result = await saveHeaderState(state, { sourceId: 'editor-1' });
-
-    expect(set).toHaveBeenCalledWith({
-      mHeaderState: { version: 2, sourceId: 'editor-1', state },
-    });
+    expect(set).toHaveBeenCalledWith({ mHeaderState: { version: 2, sourceId: 'editor-1', state } });
     expect(sendMessage).toHaveBeenCalledWith({ type: 'M_HEADER_APPLY_STATE', state });
-    expect(result).toEqual({ ok: true, ruleCount: 2, error: undefined });
-  });
 
-  it('returns a useful reason when the background worker sends no save result', async () => {
-    vi.stubGlobal('chrome', {
-      storage: { local: { set: vi.fn().mockResolvedValue(undefined) } },
-      runtime: { sendMessage: vi.fn().mockResolvedValue(undefined) },
-    });
-    const state = normalizeHeaderState({
-      activeGroupId: 'g1',
-      groups: [
-        {
-          id: 'g1',
-          name: 'Saved',
-          enabled: true,
-          requestHeaders: [],
-          responseHeaders: [],
-          filters: [],
-          redirects: [],
-          resourceTypes: ['xmlhttprequest'],
-        },
-      ],
-    });
-
+    sendMessage.mockResolvedValueOnce(undefined);
     await expect(saveHeaderState(state)).resolves.toEqual({
       ok: false,
       ruleCount: 0,
@@ -371,243 +169,76 @@ describe('saveHeaderState', () => {
   });
 });
 
-describe('header drafts', () => {
-  it('restores an incomplete rule immediately persisted before popup close', async () => {
-    const values: Record<string, unknown> = {};
-    vi.stubGlobal('chrome', {
-      storage: {
-        local: {
-          get: vi.fn(async (key: string) => ({ [key]: values[key] })),
-          set: vi.fn(async (next: Record<string, unknown>) => Object.assign(values, next)),
-          remove: vi.fn(async (key: string) => {
-            delete values[key];
-          }),
-        },
-      },
-    });
-    const draft = {
-      activeGroupId: 'g1',
-      groups: [
-        {
-          id: 'g1',
-          name: 'Draft',
-          enabled: true,
-          requestHeaders: [],
-          responseHeaders: [],
-          filters: [],
-          domainFilters: [
-            {
-              id: 'domain-empty',
-              enabled: true,
-              domain: '',
-              excluded: false,
-              target: 'request' as const,
-            },
-          ],
-          redirects: [],
-          resourceTypes: ['xmlhttprequest' as const],
-        },
-      ],
-    };
-
-    await persistHeaderDraft(draft, { sourceId: 'popup-1' });
-
-    await expect(loadHeaderDraft()).resolves.toEqual({
-      sourceId: 'popup-1',
-      state: draft,
-    });
-  });
-});
-
 describe('chunked chrome.storage.sync', () => {
-  it('splits large UTF-8 / emoji states into <=6000-byte chunks and round-trips via loadHeaderState', async () => {
-    const { localStore, syncStore } = stubInMemoryChromeStorage();
-    const largeHeaders = Array.from({ length: 120 }, (_, index) => ({
-      id: `h-${index}`,
-      enabled: true,
-      name: `X-Header-${index}`,
-      value: `🚀中文-value-"quoted"\\slash-${'a'.repeat(120)}-${index}`,
-      operation: 'set' as const,
-    }));
-    const state = normalizeHeaderState({
-      activeGroupId: 'g1',
-      syncEnabled: true,
-      groups: [
+  it('chunks large UTF-8/emoji states within 6000 bytes, reads legacy sync, cleans stale chunks, and ignores torn chunks', async () => {
+    const { localStore, syncStore, emitChange } = stubChromeStorage();
+    const legacy = normalizeHeaderState(
+      mkState({ name: 'Legacy Sync', resourceTypes: ['xmlhttprequest'] }, { syncEnabled: true }),
+    );
+    syncStore[HEADER_STATE_STORAGE_KEY] = { version: 2, state: legacy };
+    await expect(loadHeaderState()).resolves.toEqual(legacy);
+
+    const large = normalizeHeaderState(
+      mkState(
         {
-          id: 'g1',
-          name: 'Large Profile',
-          enabled: true,
-          requestHeaders: largeHeaders,
-          responseHeaders: [],
-          filters: [],
-          redirects: [],
-          resourceTypes: DEFAULT_RESOURCE_TYPES,
+          name: 'Large',
+          requestHeaders: Array.from({ length: 120 }, (_, i) =>
+            hdr(`X-Header-${i}`, `🚀中文-"quoted"\\slash-${'a'.repeat(120)}-${i}`, {
+              id: `h-${i}`,
+            }),
+          ),
         },
-      ],
-    });
-
-    await persistCommittedHeaderState(state, { sourceId: 'editor-sync' });
-
-    const meta = syncStore[HEADER_STATE_SYNC_META_KEY] as {
-      chunked: boolean;
-      chunkCount: number;
-    };
-    expect(meta?.chunked).toBe(true);
+        { syncEnabled: true },
+      ),
+    );
+    await persistCommittedHeaderState(large, { sourceId: 'editor-sync' });
+    const meta = syncStore[HEADER_STATE_SYNC_META_KEY] as { chunked: boolean; chunkCount: number };
+    expect(meta.chunked).toBe(true);
     expect(meta.chunkCount).toBeGreaterThan(2);
     expect(syncStore[HEADER_STATE_STORAGE_KEY]).toBeUndefined();
 
-    const encoder = new TextEncoder();
+    const enc = new TextEncoder();
     for (let i = 0; i < meta.chunkCount; i += 1) {
-      const key = getSyncChunkKey(i);
-      const chunk = syncStore[key] as string;
-      expect(typeof chunk).toBe('string');
-      // Verify item size (key + JSON stringified value) stays strictly <= 6000 bytes
-      const itemBytes =
-        encoder.encode(key).byteLength + encoder.encode(JSON.stringify(chunk)).byteLength;
-      expect(itemBytes).toBeLessThanOrEqual(SYNC_CHUNK_MAX_BYTES);
-      // Verify no lone surrogate at chunk boundaries
-      const firstCode = chunk.charCodeAt(0);
-      const lastCode = chunk.charCodeAt(chunk.length - 1);
-      expect(firstCode < 0xdc00 || firstCode > 0xdfff).toBe(true);
-      expect(lastCode < 0xd800 || lastCode > 0xdbff).toBe(true);
+      const k = getSyncChunkKey(i);
+      const c = syncStore[k] as string;
+      expect(
+        enc.encode(k).byteLength + enc.encode(JSON.stringify(c)).byteLength,
+      ).toBeLessThanOrEqual(SYNC_CHUNK_MAX_BYTES);
+      expect(c.charCodeAt(0) < 0xdc00 || c.charCodeAt(0) > 0xdfff).toBe(true);
+      expect(c.charCodeAt(c.length - 1) < 0xd800 || c.charCodeAt(c.length - 1) > 0xdbff).toBe(true);
     }
-
-    // Clear local to prove loadHeaderState reads from chunked sync
     delete localStore[HEADER_STATE_STORAGE_KEY];
-    await expect(loadHeaderState()).resolves.toEqual(state);
-  });
+    await expect(loadHeaderState()).resolves.toEqual(large);
 
-  it('reads legacy single-key mHeaderState from sync for backwards compatibility', async () => {
-    const { syncStore } = stubInMemoryChromeStorage();
-    const legacyState = normalizeHeaderState({
-      activeGroupId: 'g1',
-      syncEnabled: true,
-      groups: [
-        {
-          id: 'g1',
-          name: 'Legacy Sync',
-          enabled: true,
-          requestHeaders: [],
-          responseHeaders: [],
-          filters: [],
-          redirects: [],
-          resourceTypes: ['xmlhttprequest'],
-        },
-      ],
-    });
-    syncStore[HEADER_STATE_STORAGE_KEY] = { version: 2, state: legacyState };
-
-    await expect(loadHeaderState()).resolves.toEqual(legacyState);
-  });
-
-  it('cleans up stale tail chunks on shrink and all chunk keys when sync is disabled', async () => {
-    const { syncStore } = stubInMemoryChromeStorage();
-    const largeState = normalizeHeaderState({
-      activeGroupId: 'g1',
-      syncEnabled: true,
-      groups: [
-        {
-          id: 'g1',
-          name: 'Large',
-          enabled: true,
-          requestHeaders: Array.from({ length: 100 }, (_, i) => ({
-            id: `h-${i}`,
-            enabled: true,
-            name: `X-Big-${i}`,
-            value: 'v'.repeat(120),
-            operation: 'set' as const,
-          })),
-          responseHeaders: [],
-          filters: [],
-          redirects: [],
-          resourceTypes: DEFAULT_RESOURCE_TYPES,
-        },
-      ],
-    });
-    syncStore[HEADER_STATE_STORAGE_KEY] = { version: 2, state: largeState };
-
-    await persistCommittedHeaderState(largeState);
-    const largeCount = (syncStore[HEADER_STATE_SYNC_META_KEY] as { chunkCount: number }).chunkCount;
-    expect(largeCount).toBeGreaterThan(2);
-    expect(syncStore[HEADER_STATE_STORAGE_KEY]).toBeUndefined();
-
-    // Shrink to small state (1 chunk)
-    const smallState = normalizeHeaderState({
-      activeGroupId: 'g1',
-      syncEnabled: true,
-      groups: [
-        {
-          id: 'g1',
-          name: 'Small',
-          enabled: true,
-          requestHeaders: [],
-          responseHeaders: [],
-          filters: [],
-          redirects: [],
-          resourceTypes: DEFAULT_RESOURCE_TYPES,
-        },
-      ],
-    });
-    await persistCommittedHeaderState(smallState);
-
+    const small = normalizeHeaderState(mkState({ name: 'Small' }, { syncEnabled: true }));
+    await persistCommittedHeaderState(small);
     expect((syncStore[HEADER_STATE_SYNC_META_KEY] as { chunkCount: number }).chunkCount).toBe(1);
-    expect(syncStore[getSyncChunkKey(0)]).toBeDefined();
-    for (let i = 1; i < largeCount; i += 1) {
+    for (let i = 1; i < meta.chunkCount; i += 1)
       expect(syncStore[getSyncChunkKey(i)]).toBeUndefined();
-    }
 
-    // Disable sync: remove meta and all chunks
-    await persistCommittedHeaderState({ ...smallState, syncEnabled: false });
-    expect(syncStore[HEADER_STATE_SYNC_META_KEY]).toBeUndefined();
-    expect(syncStore[getSyncChunkKey(0)]).toBeUndefined();
-    expect(syncStore[HEADER_STATE_STORAGE_KEY]).toBeUndefined();
-  });
+    await persistCommittedHeaderState({ ...small, syncEnabled: false });
+    expect([
+      syncStore[HEADER_STATE_SYNC_META_KEY],
+      syncStore[getSyncChunkKey(0)],
+      syncStore[HEADER_STATE_STORAGE_KEY],
+    ]).toEqual([undefined, undefined, undefined]);
 
-  it('reassembles chunked sync storage.onChanged updates and ignores torn partial chunks', async () => {
-    const { syncStore, emitChange } = stubInMemoryChromeStorage();
     const listener = vi.fn();
     subscribeHeaderState(listener);
-
-    const syncedState = normalizeHeaderState({
-      activeGroupId: 'g1',
-      syncEnabled: true,
-      groups: [
-        {
-          id: 'g1',
-          name: 'Remote Chunked',
-          enabled: true,
-          requestHeaders: Array.from({ length: 80 }, (_, i) => ({
-            id: `h-${i}`,
-            enabled: true,
-            name: `X-Sync-${i}`,
-            value: 'x'.repeat(120),
-            operation: 'set' as const,
-          })),
-          responseHeaders: [],
-          filters: [],
-          redirects: [],
-          resourceTypes: DEFAULT_RESOURCE_TYPES,
-        },
-      ],
-    });
-
-    // Write chunked payload manually to simulate remote sync arrival
-    const envelope = { version: 2 as const, sourceId: 'remote-device', state: syncedState };
-    const serialized = JSON.stringify(envelope);
-    const chunks = splitSyncChunks(serialized);
-    expect(chunks.length).toBeGreaterThan(1);
-
-    // Partial arrival (meta + chunk 0 only -> missing remaining chunks): must NOT emit!
-    syncStore[HEADER_STATE_SYNC_META_KEY] = {
+    const chunks = splitSyncChunks(
+      JSON.stringify({ version: 2, sourceId: 'remote-device', state: large }),
+    );
+    const rMeta = {
       version: 2,
       chunked: true,
       chunkCount: chunks.length,
       sourceId: 'remote-device',
     };
+    syncStore[HEADER_STATE_SYNC_META_KEY] = rMeta;
     syncStore[getSyncChunkKey(0)] = chunks[0];
     emitChange(
       {
-        [HEADER_STATE_SYNC_META_KEY]: { newValue: syncStore[HEADER_STATE_SYNC_META_KEY] },
+        [HEADER_STATE_SYNC_META_KEY]: { newValue: rMeta },
         [getSyncChunkKey(0)]: { newValue: chunks[0] },
       },
       'sync',
@@ -616,82 +247,53 @@ describe('chunked chrome.storage.sync', () => {
     await Promise.resolve();
     expect(listener).not.toHaveBeenCalled();
 
-    // Remaining chunks arrive -> listener fires with full reassembled state
-    const finalChanges: Record<string, chrome.storage.StorageChange> = {};
-    for (let i = 1; i < chunks.length; i += 1) {
-      const key = getSyncChunkKey(i);
-      syncStore[key] = chunks[i];
-      finalChanges[key] = { newValue: chunks[i] };
-    }
-    emitChange(finalChanges, 'sync');
-
+    const rest = Object.fromEntries(
+      chunks.slice(1).map((c, idx) => {
+        const k = getSyncChunkKey(idx + 1);
+        syncStore[k] = c;
+        return [k, { newValue: c }];
+      }),
+    );
+    emitChange(rest, 'sync');
     await vi.waitFor(() => expect(listener).toHaveBeenCalledTimes(1));
-    expect(listener).toHaveBeenCalledWith(syncedState, { sourceId: 'remote-device' });
+    expect(listener).toHaveBeenCalledWith(large, { sourceId: 'remote-device' });
   });
 });
 
-function stubInMemoryChromeStorage() {
-  const localStore: Record<string, unknown> = {};
-  const syncStore: Record<string, unknown> = {};
-  const listeners = new Set<
-    (changes: Record<string, chrome.storage.StorageChange>, areaName: string) => void
-  >();
+describe('portable header state & mergePortableState', () => {
+  const sample = mkState({ name: 'Local Backup', requestHeaders: [hdr('X-Local')] });
 
-  const makeArea = (store: Record<string, unknown>) => ({
-    get: vi.fn(async (keys: string | string[] | null) => {
-      if (keys === null) return { ...store };
-      const list = Array.isArray(keys) ? keys : [keys];
-      return Object.fromEntries(list.map((key) => [key, store[key]]));
-    }),
-    set: vi.fn(async (items: Record<string, unknown>) => {
-      Object.assign(store, items);
-    }),
-    remove: vi.fn(async (keys: string | string[]) => {
-      const list = Array.isArray(keys) ? keys : [keys];
-      for (const key of list) delete store[key];
-    }),
+  it('stringifies, parses wrapped and bare backups, and merges with remapped colliding ids', () => {
+    const text = stringifyPortableState(sample, '2026-07-07T00:00:00.000Z');
+    expect(text).toContain('"schema": "m-header.local-state"');
+    expect(text).toContain('"exportedAt": "2026-07-07T00:00:00.000Z"');
+    for (const raw of [text, JSON.stringify(sample)]) {
+      expect(parsePortableState(raw)).toEqual({
+        ok: true,
+        state: expect.objectContaining({
+          activeGroupId: 'g1',
+          groups: [expect.objectContaining({ name: 'Local Backup' })],
+        }),
+      });
+    }
+    const merged = mergePortableState(
+      mkState([mkGroup({ name: 'current' })]),
+      mkState([mkGroup({ name: 'incoming' })]),
+    );
+    expect(merged.groups.map((g) => g.name)).toEqual(['current', 'incoming']);
+    expect(new Set(merged.groups.map((g) => g.id)).size).toBe(2);
+    expect(merged.activeGroupId).toBe(merged.groups[1].id);
   });
 
-  vi.stubGlobal('chrome', {
-    storage: {
-      local: makeArea(localStore),
-      sync: makeArea(syncStore),
-      onChanged: {
-        addListener: vi.fn((fn) => listeners.add(fn)),
-        removeListener: vi.fn((fn) => listeners.delete(fn)),
-      },
-    },
-  });
-
-  return {
-    localStore,
-    syncStore,
-    emitChange: (changes: Record<string, chrome.storage.StorageChange>, areaName: string) => {
-      listeners.forEach((fn) => fn(changes, areaName));
-    },
-  };
-}
-
-function stubChromeStorageChanges() {
-  let listener:
-    | ((changes: Record<string, chrome.storage.StorageChange>, areaName: string) => void)
-    | undefined;
-  const addListener = vi.fn((nextListener: typeof listener) => {
-    listener = nextListener;
-  });
-  const removeListener = vi.fn();
-
-  vi.stubGlobal('chrome', {
-    storage: {
-      local: {},
-      onChanged: { addListener, removeListener },
-    },
-  });
-
-  return {
-    addedListener: () => listener,
-    emit: (changes: Record<string, chrome.storage.StorageChange>, areaName: string) =>
-      listener?.(changes, areaName),
-    removeListener,
-  };
-}
+  it.each([
+    ['invalid JSON', '{not-json', 'Invalid JSON'],
+    [
+      'unsupported schema',
+      JSON.stringify({ schema: 'other-extension', state: sample }),
+      'Unsupported backup schema',
+    ],
+    ['empty profiles', JSON.stringify({ groups: [] }), 'Backup does not contain profiles'],
+  ])('rejects %s', (_l, input, error) =>
+    expect(parsePortableState(input)).toEqual({ ok: false, error }),
+  );
+});

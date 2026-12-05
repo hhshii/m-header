@@ -4,12 +4,6 @@ import { applyThemePreference, getCachedThemePreference } from '@/lib/theme';
 import './index.css';
 
 applyThemePreference(getCachedThemePreference());
-
 const target = document.getElementById('root');
-
 if (!target) throw new Error('Popup root element was not found.');
-
-mount(ModHeaderApp, {
-  target,
-  props: { surface: 'popup' },
-});
+mount(ModHeaderApp, { target, props: { surface: 'popup' } });

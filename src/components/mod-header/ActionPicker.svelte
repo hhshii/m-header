@@ -1,10 +1,10 @@
 <script lang="ts">
+  import { Tabs } from 'bits-ui';
   import type { Component } from 'svelte';
   import SearchIcon from '@lucide/svelte/icons/search';
-  import * as Dialog from '@/components/ui/dialog/index.js';
-  import * as Tabs from '@/components/ui/tabs/index.js';
-  import { Button } from '@/components/ui/button/index.js';
-  import { Input } from '@/components/ui/input/index.js';
+  import Button from '@/components/ui/Button.svelte';
+  import DialogModal from '@/components/ui/DialogModal.svelte';
+  import Input from '@/components/ui/Input.svelte';
 
   export type PickerAction = {
     title: string;
@@ -29,117 +29,96 @@
   } = $props();
 
   let query = $state('');
-
-  function filterActions(actions: PickerAction[], term: string): PickerAction[] {
-    const normalized = term.trim().toLowerCase();
-    if (!normalized) return actions;
-    return actions.filter(
-      (action) =>
-        action.title.toLowerCase().includes(normalized) ||
-        action.description.toLowerCase().includes(normalized) ||
-        action.category.toLowerCase().includes(normalized),
-    );
-  }
-
-  function groupActions(actions: PickerAction[]): Array<{ category: string; items: PickerAction[] }> {
+  const filter = (actions: PickerAction[]) => {
+    const q = query.trim().toLowerCase();
+    return q ? actions.filter((a) => `${a.title}\0${a.description}\0${a.category}`.toLowerCase().includes(q)) : actions;
+  };
+  const groupBy = (actions: PickerAction[]) => {
     const map = new Map<string, PickerAction[]>();
-    for (const action of actions) {
-      const list = map.get(action.category) ?? [];
-      list.push(action);
-      map.set(action.category, list);
-    }
-    return [...map.entries()].map(([category, items]) => ({ category, items }));
-  }
+    for (const a of actions) map.set(a.category, [...(map.get(a.category) ?? []), a]);
+    return [...map.entries()];
+  };
 
-  const activeItems = $derived(filterActions(mode === 'mods' ? mods : filters, query));
+  const filtered = $derived({ mods: filter(mods), filters: filter(filters) });
   const otherMode = $derived<'mods' | 'filters'>(mode === 'mods' ? 'filters' : 'mods');
-  const otherMatches = $derived(
-    query.trim() ? filterActions(otherMode === 'mods' ? mods : filters, query) : [],
-  );
-  const groupedMods = $derived(groupActions(filterActions(mods, query)));
-  const groupedFilters = $derived(groupActions(filterActions(filters, query)));
-
-  function handleSearchKeydown(event: KeyboardEvent) {
-    if (event.key === 'Enter' && activeItems.length === 1) {
-      event.preventDefault();
-      activeItems[0].run();
-    }
-  }
+  const otherMatches = $derived(query.trim() ? filtered[otherMode] : []);
+  const grouped = $derived({ mods: groupBy(filtered.mods), filters: groupBy(filtered.filters) });
 </script>
 
-<Dialog.Root
-  open={true}
-  onOpenChange={(open) => {
-    if (!open) onclose();
-  }}
+<DialogModal
+  {onclose}
+  class="configuration-dialog"
+  dataTestid="action-picker"
+  headerClass="sr-only"
+  title="Add configuration"
+  description="Choose a modification or a filter to add to this profile."
+  onCloseAutoFocus={(e) => e.preventDefault()}
 >
-  <Dialog.Content
-    class="configuration-dialog"
-    data-testid="action-picker"
-    onCloseAutoFocus={(event) => event.preventDefault()}
+  <Tabs.Root
+    data-slot="tabs"
+    class="group/tabs flex min-h-0 flex-1 flex-col gap-2 overflow-hidden"
+    value={mode}
+    onValueChange={(v) => onmode(v as 'mods' | 'filters')}
   >
-    <Dialog.Header class="sr-only">
-      <Dialog.Title>Add configuration</Dialog.Title>
-      <Dialog.Description>
-        Choose a modification or a filter to add to this profile.
-      </Dialog.Description>
-    </Dialog.Header>
-
-    <Tabs.Root value={mode} onValueChange={(value) => onmode(value as 'mods' | 'filters')}>
-      <Tabs.List class="configuration-tabs" aria-label="Configuration category">
-        <Tabs.Trigger value="mods">Modifications</Tabs.Trigger>
-        <Tabs.Trigger value="filters">Filters &amp; scope</Tabs.Trigger>
-      </Tabs.List>
-
-      <div class="picker-search">
-        <SearchIcon size={14} class="picker-search-icon" />
-        <Input
-          class="field-control picker-search-input"
-          type="search"
-          aria-label="Filter configuration options"
-          placeholder={mode === 'mods' ? 'Search modifications...' : 'Search filters & scopes...'}
-          bind:value={query}
-          onkeydown={handleSearchKeydown}
-        />
-      </div>
-
-      {#each ['mods', 'filters'] as const as category (category)}
-        {@const groups = category === 'mods' ? groupedMods : groupedFilters}
-        <Tabs.Content value={category} class="action-list">
-          {#if groups.length > 0}
-            {#each groups as group (group.category)}
-              <div class="action-group">
-                <p class="action-group-label">{group.category}</p>
-                <div class="action-group-items">
-                  {#each group.items as action (action.title)}
-                    {@const Icon = action.icon}
-                    <Button variant="ghost" class="action-item" onclick={action.run}>
-                      <span class="action-item-icon" aria-hidden="true">
-                        <Icon size={16} />
-                      </span>
-                      <span class="action-item-copy">
-                        <strong>{action.title}</strong>
-                        <small>{action.description}</small>
-                      </span>
-                    </Button>
-                  {/each}
-                </div>
-              </div>
-            {/each}
-          {:else}
-            <div class="picker-empty" role="status">
-              <p>No matching {category === 'mods' ? 'modifications' : 'filters'}.</p>
-              {#if otherMatches.length > 0}
-                <Button variant="outline" size="sm" onclick={() => onmode(otherMode)}>
-                  Show {otherMatches.length} in {otherMode === 'mods'
-                    ? 'Modifications'
-                    : 'Filters & scope'}
-                </Button>
-              {/if}
-            </div>
-          {/if}
-        </Tabs.Content>
+    <Tabs.List
+      data-slot="tabs-list"
+      class="mr-[30px] mb-[10px] inline-flex h-8 w-fit flex-none items-center justify-center rounded-lg bg-muted p-[3px] text-muted-foreground configuration-tabs"
+      aria-label="Configuration category"
+    >
+      {#each [['mods', 'Modifications'], ['filters', 'Filters & scope']] as const as [val, label]}
+        <Tabs.Trigger
+          value={val}
+          data-slot="tabs-trigger"
+          class="relative inline-flex h-[calc(100%-1px)] flex-1 items-center justify-center gap-1.5 rounded-md border border-transparent px-2 py-0.5 text-sm font-medium whitespace-nowrap text-muted-foreground transition-colors hover:text-foreground focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/60 disabled:pointer-events-none disabled:opacity-50"
+        >
+          {label}
+        </Tabs.Trigger>
       {/each}
-    </Tabs.Root>
-  </Dialog.Content>
-</Dialog.Root>
+    </Tabs.List>
+
+    <div class="relative mb-[10px] flex-none">
+      <SearchIcon size={14} class="pointer-events-none absolute top-1/2 left-[9px] -translate-y-1/2 text-muted-foreground" />
+      <Input
+        class="field-control h-8 pl-7"
+        type="search"
+        aria-label="Filter configuration options"
+        placeholder={mode === 'mods' ? 'Search modifications...' : 'Search filters & scopes...'}
+        bind:value={query}
+        onkeydown={(e) => e.key === 'Enter' && filtered[mode].length === 1 && (e.preventDefault(), filtered[mode][0].run())}
+      />
+    </div>
+
+    {#each ['mods', 'filters'] as const as category (category)}
+      <Tabs.Content value={category} data-slot="tabs-content" class="min-h-0 flex-1 overflow-y-auto overscroll-contain p-[2px] text-sm outline-none">
+        {#if grouped[category].length}
+          {#each grouped[category] as [groupName, items] (groupName)}
+            <div class="mb-3 last:mb-0">
+              <p class="mt-0 mr-0 mb-[6px] ml-1 text-[11px] font-semibold tracking-[0.04em] uppercase text-muted-foreground">{groupName}</p>
+              <div class="flex flex-col gap-1">
+                {#each items as action (action.title)}
+                  {@const Icon = action.icon}
+                  <Button variant="ghost" class="flex h-auto w-full items-start justify-start gap-[10px] rounded-(--radius-control) border border-transparent px-[10px] py-2 text-left whitespace-normal hover:border-border hover:bg-accent" onclick={action.run}>
+                    <span class="inline-flex size-7 flex-none items-center justify-center rounded-sm border border-border bg-card text-primary" aria-hidden="true"><Icon size={16} /></span>
+                    <span class="flex min-w-0 flex-col gap-[2px]">
+                      <strong class="text-[13px] leading-[1.25] font-semibold text-foreground">{action.title}</strong>
+                      <small class="text-[12px] leading-[1.35] font-normal text-secondary-foreground">{action.description}</small>
+                    </span>
+                  </Button>
+                {/each}
+              </div>
+            </div>
+          {/each}
+        {:else}
+          <div class="flex flex-col items-center gap-[10px] px-4 py-7 text-center text-[13px] text-secondary-foreground" role="status">
+            <p>No matching {category === 'mods' ? 'modifications' : 'filters'}.</p>
+            {#if otherMatches.length}
+              <Button variant="outline" size="sm" onclick={() => onmode(otherMode)}>
+                Show {otherMatches.length} in {otherMode === 'mods' ? 'Modifications' : 'Filters & scope'}
+              </Button>
+            {/if}
+          </div>
+        {/if}
+      </Tabs.Content>
+    {/each}
+  </Tabs.Root>
+</DialogModal>

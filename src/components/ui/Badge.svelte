@@ -1,33 +1,17 @@
 <script lang="ts">
-  import { Badge as Primitive } from './badge/index.js';
-  import type { Snippet, ComponentProps } from 'svelte';
-  import { cn } from '@/lib/utils';
-
-  type Props = Omit<ComponentProps<typeof Primitive>, 'variant'> & {
-    children?: Snippet;
-    ref?: HTMLElement | null;
-    tone?: 'neutral' | 'accent' | 'success' | 'danger';
-    live?: boolean;
-  };
+  import type { Snippet } from 'svelte';
+  import type { HTMLAttributes } from 'svelte/elements';
+  import { cn, type WithElementRef } from '@/lib/utils';
 
   let {
-    children,
-    class: className,
-    ref = $bindable(null),
-    tone = 'neutral',
-    live = false,
-    ...rest
-  }: Props = $props();
+    children, class: className, ref = $bindable(null), tone = 'neutral', live = false, ...rest
+  }: WithElementRef<HTMLAttributes<HTMLSpanElement>> & {
+    children?: Snippet; tone?: 'neutral' | 'accent' | 'success' | 'danger'; live?: boolean;
+  } = $props();
 </script>
 
-<Primitive
-  bind:ref
-  variant="outline"
-  role={live ? 'status' : undefined}
-  aria-live={live ? 'polite' : undefined}
-  data-tone={tone}
-  class={cn('badge', className)}
+<span
+  bind:this={ref} data-slot="badge" role={live ? 'status' : undefined} aria-live={live ? 'polite' : undefined} data-tone={tone}
+  class={cn('inline-flex h-5 w-fit shrink-0 items-center justify-center gap-1 overflow-hidden rounded-md border border-border px-2 py-0.5 text-xs font-medium whitespace-nowrap text-foreground transition-colors badge', className)}
   {...rest}
->
-  {@render children?.()}
-</Primitive>
+>{@render children?.()}</span>

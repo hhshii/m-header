@@ -7,248 +7,148 @@ import {
   validateChromeRegexes,
   type RegexSupportChecker,
 } from './regex-filters';
-import { DEFAULT_RESOURCE_TYPES } from './resource-types';
-import type { HeaderGroup, HeaderState } from './types';
+import { flt, mkGroup, mkState, rdr } from './test-helpers';
 
-describe('combineRegexPatterns', () => {
-  it('returns single pattern unchanged and joins multiple patterns with non-capturing groups', () => {
-    expect(combineRegexPatterns([])).toBe('');
-    expect(combineRegexPatterns(['^https://a\\.example/'])).toBe('^https://a\\.example/');
-    expect(combineRegexPatterns(['^https://a\\.example/', '^https://b\\.example/'])).toBe(
-      '(?:^https://a\\.example/)|(?:^https://b\\.example/)',
-    );
-  });
-});
-
-describe('collectGroupRegexPatterns', () => {
-  it('collects enabled explicit and legacy regex filters in order without duplicates', () => {
+describe('regex-filters', () => {
+  it('combines, collects, and chunks regex patterns per Chrome limits', async () => {
+    expect([
+      combineRegexPatterns([]),
+      combineRegexPatterns(['^a']),
+      combineRegexPatterns(['^a', '^b']),
+    ]).toEqual(['', '^a', '(?:^a)|(?:^b)']);
     expect(
       collectGroupRegexPatterns([
-        { id: 'f1', enabled: true, pattern: ' ^https://a\\.example/ ', matchType: 'regex' },
-        { id: 'f2', enabled: false, pattern: '^https://disabled\\.example/', matchType: 'regex' },
-        { id: 'f3', enabled: true, pattern: 'example.com/api', matchType: 'contains' },
-        { id: 'f4', enabled: true, pattern: '^https://legacy\\.example/' },
-        { id: 'f5', enabled: true, pattern: '^https://a\\.example/', matchType: 'regex' },
+        flt(' ^https://a\\.example/ ', { matchType: 'regex' }),
+        flt('^https://disabled\\.example/', { id: 'f2', enabled: false, matchType: 'regex' }),
+        flt('example.com/api', { id: 'f3', matchType: 'contains' }),
+        flt('^https://legacy\\.example/', { id: 'f4' }),
+        flt('^https://a\\.example/', { id: 'f5', matchType: 'regex' }),
       ]),
     ).toEqual(['^https://a\\.example/', '^https://legacy\\.example/']);
-  });
-});
 
-describe('resolveRegexFilterChunks', () => {
-  it('combines all patterns into one chunk when Chrome supports the merged regex', async () => {
-    const checker = vi.fn<RegexSupportChecker>().mockResolvedValue({ isSupported: true });
-
-    const chunks = await resolveRegexFilterChunks(
-      ['^https://a\\.example/', '^https://b\\.example/', '^https://c\\.example/'],
-      checker,
-    );
-
-    expect(chunks).toEqual([
-      '(?:^https://a\\.example/)|(?:^https://b\\.example/)|(?:^https://c\\.example/)',
+    const allOk = vi.fn<RegexSupportChecker>().mockResolvedValue({ isSupported: true });
+    expect(await resolveRegexFilterChunks(['^a', '^b', '^c'], allOk)).toEqual([
+      '(?:^a)|(?:^b)|(?:^c)',
     ]);
-  });
 
-  it('splits regex filters into multiple chunks when adding a 3rd regex exceeds the 2KB limit', async () => {
-    const p1 = '^https?://(?:[^/]+\\.)?alpha\\.example\\.com(?::[0-9]+)?(?:/|$)';
-    const p2 = '^https?://(?:[^/]+\\.)?beta\\.example\\.com(?::[0-9]+)?(?:/|$)';
-    const p3 = '^https?://(?:[^/]+\\.)?gamma\\.example\\.com(?::[0-9]+)?(?:/|$)';
-    const p4 = '^https?://(?:[^/]+\\.)?delta\\.example\\.com(?::[0-9]+)?(?:/|$)';
+    const ps = ['alpha', 'beta', 'gamma', 'delta'].map(
+      (n) => `^https?://(?:[^/]+\\.)?${n}\\.example\\.com(?::[0-9]+)?(?:/|$)`,
+    );
+    const lenCap = vi.fn<RegexSupportChecker>(async ({ regex }) =>
+      regex.length <= 140
+        ? { isSupported: true }
+        : { isSupported: false, reason: 'memoryLimitExceeded' },
+    );
+    expect(await resolveRegexFilterChunks(ps, lenCap)).toEqual([
+      `(?:${ps[0]})|(?:${ps[1]})`,
+      `(?:${ps[2]})|(?:${ps[3]})`,
+    ]);
 
-    const checker = vi.fn<RegexSupportChecker>(async ({ regex }) => ({
-      isSupported: regex.length <= 140,
-      ...(regex.length > 140 ? { reason: 'memoryLimitExceeded' as const } : {}),
-    }));
+    const none = vi
+      .fn<RegexSupportChecker>()
+      .mockResolvedValue({ isSupported: false, reason: 'memoryLimitExceeded' });
+    expect(await resolveRegexFilterChunks(['^a$', '^b$', '^c$'], none)).toEqual([
+      '^a$',
+      '^b$',
+      '^c$',
+    ]);
 
-    const chunks = await resolveRegexFilterChunks([p1, p2, p3, p4], checker);
-
-    expect(chunks).toEqual([`(?:${p1})|(?:${p2})`, `(?:${p3})|(?:${p4})`]);
-  });
-
-  it('keeps each regex in its own chunk when no two patterns can be merged', async () => {
-    const checker = vi.fn<RegexSupportChecker>().mockResolvedValue({
-      isSupported: false,
-      reason: 'memoryLimitExceeded',
-    });
-
-    const chunks = await resolveRegexFilterChunks(['^a$', '^b$', '^c$'], checker);
-
-    expect(chunks).toEqual(['^a$', '^b$', '^c$']);
-  });
-});
-
-describe('resolveRegexFiltersByGroup', () => {
-  it('resolves chunks only for enabled groups with at least two regex filters', async () => {
-    const checker = vi.fn<RegexSupportChecker>(async ({ regex }) => ({
-      isSupported: regex.split('|').length <= 2,
-      ...(regex.split('|').length > 2 ? { reason: 'memoryLimitExceeded' as const } : {}),
-    }));
-
-    const state: HeaderState = {
-      activeGroupId: 'g1',
-      groups: [
-        createGroup({
-          id: 'g1',
-          filters: [
-            { id: 'f1', enabled: true, pattern: '^https://a/', matchType: 'regex' },
-            { id: 'f2', enabled: true, pattern: '^https://b/', matchType: 'regex' },
-            { id: 'f3', enabled: true, pattern: '^https://c/', matchType: 'regex' },
-          ],
-        }),
-        createGroup({
-          id: 'g2',
-          enabled: false,
-          filters: [
-            { id: 'f4', enabled: true, pattern: '^https://d/', matchType: 'regex' },
-            { id: 'f5', enabled: true, pattern: '^https://e/', matchType: 'regex' },
-          ],
-        }),
-        createGroup({
-          id: 'g3',
-          filters: [{ id: 'f6', enabled: true, pattern: '^https://f/', matchType: 'regex' }],
-        }),
-      ],
-    };
-
-    const resolved = await resolveRegexFiltersByGroup(state, checker);
-
-    expect(resolved).toEqual({
+    const byPipe = vi.fn<RegexSupportChecker>(async ({ regex }) =>
+      regex.split('|').length <= 2
+        ? { isSupported: true }
+        : { isSupported: false, reason: 'memoryLimitExceeded' },
+    );
+    const groupState = mkState([
+      mkGroup({
+        id: 'g1',
+        filters: ['a', 'b', 'c'].map((x, i) =>
+          flt(`^https://${x}/`, { id: `f${i}`, matchType: 'regex' }),
+        ),
+      }),
+      mkGroup({
+        id: 'g2',
+        enabled: false,
+        filters: ['d', 'e'].map((x, i) =>
+          flt(`^https://${x}/`, { id: `f${i}`, matchType: 'regex' }),
+        ),
+      }),
+      mkGroup({ id: 'g3', filters: [flt('^https://f/', { id: 'f6', matchType: 'regex' })] }),
+    ]);
+    expect(await resolveRegexFiltersByGroup(groupState, byPipe)).toEqual({
       g1: ['(?:^https://a/)|(?:^https://b/)', '^https://c/'],
     });
   });
-});
 
-describe('validateChromeRegexes', () => {
-  it('skips disabled groups and reports memoryLimitExceeded clearly', async () => {
-    const checker = vi.fn<RegexSupportChecker>(async ({ regex }) => {
-      if (regex.includes('huge')) {
-        return { isSupported: false, reason: 'memoryLimitExceeded' };
-      }
-      return { isSupported: true };
-    });
-
-    const state: HeaderState = {
-      activeGroupId: 'g1',
-      groups: [
-        createGroup({
+  it('validates regexes in parallel, skips disabled groups, passes requireCapturing, and deduplicates pairs', async () => {
+    const mem = vi.fn<RegexSupportChecker>(async ({ regex }) =>
+      regex.includes('huge')
+        ? { isSupported: false, reason: 'memoryLimitExceeded' }
+        : { isSupported: true },
+    );
+    const err = await validateChromeRegexes(
+      mkState([
+        mkGroup({
           id: 'g1',
           enabled: false,
-          filters: [{ id: 'f1', enabled: true, pattern: '(?!disabled)', matchType: 'regex' }],
+          filters: [flt('(?!disabled)', { matchType: 'regex' })],
         }),
-        createGroup({
-          id: 'g2',
-          enabled: true,
-          filters: [{ id: 'f2', enabled: true, pattern: '^https://huge/', matchType: 'regex' }],
-        }),
-      ],
-    };
-
-    const error = await validateChromeRegexes(state, checker);
-
-    expect(checker).toHaveBeenCalledTimes(1);
-    expect(checker).toHaveBeenCalledWith({
+        mkGroup({ id: 'g2', filters: [flt('^https://huge/', { id: 'f2', matchType: 'regex' })] }),
+      ]),
+      mem,
+    );
+    expect(mem).toHaveBeenCalledExactlyOnceWith({
       regex: '^https://huge/',
       isCaseSensitive: false,
     });
-    expect(error).toContain('2KB complexity limit');
-  });
+    expect(err).toContain('2KB complexity limit');
 
-  it('passes requireCapturing for regex redirects', async () => {
-    const checker = vi.fn<RegexSupportChecker>().mockResolvedValue({ isSupported: true });
-    const state: HeaderState = {
-      activeGroupId: 'g1',
-      groups: [
-        createGroup({
+    const cap = vi.fn<RegexSupportChecker>().mockResolvedValue({ isSupported: true });
+    expect(
+      await validateChromeRegexes(
+        mkState({
           redirects: [
-            {
-              id: 'r1',
-              enabled: true,
+            rdr('https://new.example/\\1', {
               sourcePattern: '^https://old\\.example/(.*)$',
               sourceType: 'regex',
-              targetUrl: 'https://new.example/\\1',
-            },
+            }),
           ],
         }),
-      ],
-    };
-
-    const error = await validateChromeRegexes(state, checker);
-
-    expect(error).toBeUndefined();
-    expect(checker).toHaveBeenCalledWith({
+        cap,
+      ),
+    ).toBeUndefined();
+    expect(cap).toHaveBeenCalledWith({
       regex: '^https://old\\.example/(.*)$',
       isCaseSensitive: false,
       requireCapturing: true,
     });
-  });
 
-  it('runs unique regex checks in parallel and deduplicates identical (pattern, requireCapturing) pairs', async () => {
-    let activeCalls = 0;
-    let peakConcurrency = 0;
-    const checker = vi.fn<RegexSupportChecker>(async () => {
-      activeCalls += 1;
-      peakConcurrency = Math.max(peakConcurrency, activeCalls);
+    let active = 0;
+    let peak = 0;
+    const par = vi.fn<RegexSupportChecker>(async () => {
+      peak = Math.max(peak, ++active);
       await Promise.resolve();
-      activeCalls -= 1;
+      active -= 1;
       return { isSupported: true };
     });
-
-    const state: HeaderState = {
-      activeGroupId: 'g1',
-      groups: [
-        createGroup({
-          id: 'g1',
-          filters: [
-            { id: 'f1', enabled: true, pattern: '^https://shared\\.example/', matchType: 'regex' },
-            { id: 'f2', enabled: true, pattern: '^https://alpha\\.example/', matchType: 'regex' },
-          ],
-          redirects: [
-            {
-              id: 'r1',
-              enabled: true,
-              sourcePattern: '^https://shared\\.example/',
-              sourceType: 'regex',
-              targetUrl: 'https://dest.example/',
-            },
-          ],
-        }),
-        createGroup({
-          id: 'g2',
-          filters: [
-            { id: 'f3', enabled: true, pattern: '^https://shared\\.example/', matchType: 'regex' },
-          ],
-          redirects: [
-            {
-              id: 'r2',
-              enabled: true,
-              sourcePattern: '^https://shared\\.example/',
-              sourceType: 'regex',
-              targetUrl: 'https://dest2.example/',
-            },
-          ],
-        }),
-      ],
-    };
-
-    const error = await validateChromeRegexes(state, checker);
-
-    expect(error).toBeUndefined();
-    // 3 unique (pattern, requireCapturing) pairs:
-    // (shared, false), (alpha, false), (shared, true)
-    expect(checker).toHaveBeenCalledTimes(3);
-    expect(peakConcurrency).toBe(3);
+    const shared = '^https://shared\\.example/';
+    const dupState = mkState([
+      mkGroup({
+        id: 'g1',
+        filters: [
+          flt(shared, { matchType: 'regex' }),
+          flt('^https://alpha\\.example/', { id: 'f2', matchType: 'regex' }),
+        ],
+        redirects: [rdr('https://dest.example/', { sourcePattern: shared, sourceType: 'regex' })],
+      }),
+      mkGroup({
+        id: 'g2',
+        filters: [flt(shared, { id: 'f3', matchType: 'regex' })],
+        redirects: [
+          rdr('https://dest2.example/', { id: 'r2', sourcePattern: shared, sourceType: 'regex' }),
+        ],
+      }),
+    ]);
+    expect(await validateChromeRegexes(dupState, par)).toBeUndefined();
+    expect([par.mock.calls.length, peak]).toEqual([3, 3]);
   });
 });
-
-function createGroup(overrides: Partial<HeaderGroup> = {}): HeaderGroup {
-  return {
-    id: 'g1',
-    name: 'Profile 1',
-    enabled: true,
-    requestHeaders: [],
-    responseHeaders: [],
-    filters: [],
-    redirects: [],
-    resourceTypes: DEFAULT_RESOURCE_TYPES,
-    ...overrides,
-  };
-}

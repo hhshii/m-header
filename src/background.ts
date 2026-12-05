@@ -1,4 +1,10 @@
-import { createDraftPromoter, createEditorPortGate } from './lib/draft-sync';
+import { hasDynamicBrowserScope, resolveTabIdsByGroup } from './lib/browser-scope';
+import {
+  createDraftPromoter,
+  createEditorPortGate,
+  createRuleSynchronizer,
+} from './lib/background-sync';
+import { resolveRegexFiltersByGroup, validateChromeRegexes } from './lib/regex-filters';
 import {
   discardMatchingHeaderDraft,
   hasActiveSyncStateChange,
@@ -9,33 +15,34 @@ import {
   persistCommittedHeaderState,
   resolveSyncedStateFromChanges,
 } from './lib/storage';
-import { createRuleSynchronizer } from './lib/rule-sync';
-import { hasDynamicBrowserScope, resolveTabIdsByGroup } from './lib/browser-scope';
-import { resolveRegexFiltersByGroup, validateChromeRegexes } from './lib/regex-filters';
-import { validateHeaderState } from './lib/validation';
 import type { HeaderState, SaveResult } from './lib/types';
+import { validateHeaderState } from './lib/validation';
 
 const AUTO_OFF_ALARM = 'm-header-auto-off';
-const TAB_SCOPE_REFRESH_DEBOUNCE_MS = 100;
+const dnr = chrome.declarativeNetRequest;
 let lastAppliedFingerprint = '';
 let dynamicBrowserScopeActive: boolean | null = null;
 let browserScopeRefreshTimer: ReturnType<typeof setTimeout> | undefined;
 let applyQueue = Promise.resolve<SaveResult>({ ok: true, ruleCount: 0 });
 
+const fail = (error: unknown): SaveResult => ({
+  ok: false,
+  ruleCount: 0,
+  error: error instanceof Error ? error.message : String(error),
+});
+
 const refreshDynamicRules = createRuleSynchronizer({
   loadState: loadHeaderState,
-  getDynamicRules: () => chrome.declarativeNetRequest.getDynamicRules(),
-  updateDynamicRules: (options) => chrome.declarativeNetRequest.updateDynamicRules(options),
-  getSessionRules: () => chrome.declarativeNetRequest.getSessionRules(),
-  updateSessionRules: (options) => chrome.declarativeNetRequest.updateSessionRules(options),
-  setBadgeText: (details) => chrome.action.setBadgeText(details),
-  setBadgeBackgroundColor: (details) => chrome.action.setBadgeBackgroundColor(details),
+  getDynamicRules: () => dnr.getDynamicRules(),
+  updateDynamicRules: (o) => dnr.updateDynamicRules(o),
+  getSessionRules: () => dnr.getSessionRules(),
+  updateSessionRules: (o) => dnr.updateSessionRules(o),
+  setBadgeText: (d) => chrome.action.setBadgeText(d),
+  setBadgeBackgroundColor: (d) => chrome.action.setBadgeBackgroundColor(d),
   resolveContext: async (state) => {
     const [tabIdsByGroup, regexFiltersByGroup] = await Promise.all([
-      resolveTabIdsByGroup(state, (query) => chrome.tabs.query(query)),
-      resolveRegexFiltersByGroup(state, (options) =>
-        chrome.declarativeNetRequest.isRegexSupported(options),
-      ),
+      resolveTabIdsByGroup(state, (q) => chrome.tabs.query(q)),
+      resolveRegexFiltersByGroup(state, (o) => dnr.isRegexSupported(o)),
     ]);
     return { tabIdsByGroup, regexFiltersByGroup };
   },
@@ -50,63 +57,35 @@ const promoteHeaderDraft = createDraftPromoter({
     persistCommittedHeaderState(draft.state, { sourceId: draft.sourceId }),
 });
 
-const editorPorts = createEditorPortGate({
-  onLastDisconnect: () => {
-    void promoteHeaderDraft();
-  },
-});
+const editorPorts = createEditorPortGate({ onLastDisconnect: () => void promoteHeaderDraft() });
 
-chrome.runtime.onConnect?.addListener((port) => {
-  editorPorts.handleConnect(port);
+chrome.runtime.onConnect?.addListener((port) => editorPorts.handleConnect(port));
+for (const ev of [chrome.runtime.onInstalled, chrome.runtime.onStartup]) {
+  ev.addListener(() => void applyState().then(() => promoteHeaderDraft()));
+}
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === AUTO_OFF_ALARM) void applyState();
 });
-
-chrome.runtime.onInstalled.addListener(() => {
-  void refreshAndPromoteDraft();
-});
-
-chrome.runtime.onStartup.addListener(() => {
-  void refreshAndPromoteDraft();
-});
+for (const ev of [
+  chrome.tabs.onCreated,
+  chrome.tabs.onRemoved,
+  chrome.tabs.onAttached,
+  chrome.tabs.onDetached,
+]) {
+  ev.addListener(scheduleBrowserScopeRefresh);
+}
+chrome.tabs.onUpdated.addListener(
+  (_id, info) => info.groupId !== undefined && scheduleBrowserScopeRefresh(),
+);
 
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (message?.type !== 'M_HEADER_REFRESH_RULES' && message?.type !== 'M_HEADER_APPLY_STATE') {
     return false;
   }
-
   const state =
     message.type === 'M_HEADER_APPLY_STATE' ? (message.state as HeaderState) : undefined;
-  applyState(state)
-    .then(sendResponse)
-    .catch((error: unknown) => {
-      sendResponse({
-        ok: false,
-        ruleCount: 0,
-        error: error instanceof Error ? error.message : String(error),
-      } satisfies SaveResult);
-    });
-
+  applyState(state).then(sendResponse, (error) => sendResponse(fail(error)));
   return true;
-});
-
-chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === AUTO_OFF_ALARM) void refreshAndSchedule();
-});
-
-chrome.tabs.onCreated.addListener(() => {
-  scheduleBrowserScopeRefresh();
-});
-chrome.tabs.onRemoved.addListener(() => {
-  scheduleBrowserScopeRefresh();
-});
-chrome.tabs.onAttached.addListener(() => {
-  scheduleBrowserScopeRefresh();
-});
-chrome.tabs.onDetached.addListener(() => {
-  scheduleBrowserScopeRefresh();
-});
-chrome.tabs.onUpdated.addListener((_tabId, changeInfo) => {
-  if (changeInfo.groupId === undefined) return;
-  scheduleBrowserScopeRefresh();
 });
 
 chrome.storage.onChanged.addListener((changes, areaName) => {
@@ -114,43 +93,33 @@ chrome.storage.onChanged.addListener((changes, areaName) => {
     if (changes[HEADER_DRAFT_STORAGE_KEY]?.newValue && !editorPorts.hasActiveEditors()) {
       void promoteHeaderDraft();
     }
-
-    if (!changes[HEADER_STATE_STORAGE_KEY]) return;
-    if (!changes[HEADER_STATE_STORAGE_KEY].newValue) {
+    const stateChange = changes[HEADER_STATE_STORAGE_KEY];
+    if (!stateChange) return;
+    if (!stateChange.newValue) {
       dynamicBrowserScopeActive = null;
-      void refreshAndSchedule();
-      return;
+      return void applyState();
     }
-
-    const stored = changes[HEADER_STATE_STORAGE_KEY].newValue as { state?: HeaderState };
-    const state = stored.state ?? (changes[HEADER_STATE_STORAGE_KEY].newValue as HeaderState);
-    if (JSON.stringify(state) === lastAppliedFingerprint) return;
-    void applyState(state);
+    const stored = stateChange.newValue as { state?: HeaderState };
+    const state = stored.state ?? (stateChange.newValue as HeaderState);
+    if (JSON.stringify(state) !== lastAppliedFingerprint) void applyState(state);
     return;
   }
-
-  if (areaName === 'sync' && hasActiveSyncStateChange(changes)) {
+  if (areaName === 'sync' && hasActiveSyncStateChange(changes))
     void handleSyncStorageChange(changes);
-  }
 });
 
 function applyState(state?: HeaderState): Promise<SaveResult> {
-  const operation = applyQueue.then(() => applyStateNow(state));
-  applyQueue = operation.catch(() => ({ ok: false, ruleCount: 0 }));
-  return operation;
+  const op = applyQueue.then(() => applyStateNow(state));
+  applyQueue = op.catch(() => ({ ok: false, ruleCount: 0 }));
+  return op;
 }
 
 async function applyStateNow(state?: HeaderState): Promise<SaveResult> {
   const nextState = state ?? (await loadHeaderState());
-  const issue = validateHeaderState(nextState)[0];
-  if (issue) {
-    return { ok: false, ruleCount: 0, error: issue.message };
-  }
-  const regexIssue = await validateChromeRegexes(nextState, (options) =>
-    chrome.declarativeNetRequest.isRegexSupported(options),
-  );
-  if (regexIssue) return { ok: false, ruleCount: 0, error: regexIssue };
-
+  const issue =
+    validateHeaderState(nextState)[0]?.message ??
+    (await validateChromeRegexes(nextState, (o) => dnr.isRegexSupported(o)));
+  if (issue) return fail(issue);
   const result = await refreshDynamicRules(nextState);
   lastAppliedFingerprint = JSON.stringify(nextState);
   dynamicBrowserScopeActive = hasDynamicBrowserScope(nextState);
@@ -161,54 +130,33 @@ async function applyStateNow(state?: HeaderState): Promise<SaveResult> {
 async function handleSyncStorageChange(changes: Record<string, chrome.storage.StorageChange>) {
   const resolved = await resolveSyncedStateFromChanges(changes);
   if (!resolved) return;
-
-  const fingerprint = JSON.stringify(resolved.state);
-  if (fingerprint !== lastAppliedFingerprint) {
-    await applyState(resolved.state);
-  }
+  if (JSON.stringify(resolved.state) !== lastAppliedFingerprint) await applyState(resolved.state);
   await chrome.storage.local
     .set({ [HEADER_STATE_STORAGE_KEY]: resolved.stored })
     .catch(() => undefined);
 }
 
-async function refreshAndSchedule() {
-  await applyState();
-}
-
-async function refreshAndPromoteDraft() {
-  await refreshAndSchedule();
-  await promoteHeaderDraft();
-}
-
 function scheduleBrowserScopeRefresh() {
   if (dynamicBrowserScopeActive === false) return;
-  if (browserScopeRefreshTimer !== undefined) {
-    clearTimeout(browserScopeRefreshTimer);
-  }
-  browserScopeRefreshTimer = setTimeout(() => {
+  clearTimeout(browserScopeRefreshTimer);
+  browserScopeRefreshTimer = setTimeout(async () => {
     browserScopeRefreshTimer = undefined;
-    void refreshForBrowserScope();
-  }, TAB_SCOPE_REFRESH_DEBOUNCE_MS);
-}
-
-async function refreshForBrowserScope() {
-  if (dynamicBrowserScopeActive === false) return;
-  if (dynamicBrowserScopeActive === null) {
-    const state = await loadHeaderState();
-    dynamicBrowserScopeActive = hasDynamicBrowserScope(state);
-    if (!dynamicBrowserScopeActive) return;
-    await applyState(state);
-    return;
-  }
-  await refreshAndSchedule();
+    if (dynamicBrowserScopeActive === false) return;
+    if (dynamicBrowserScopeActive === null) {
+      const state = await loadHeaderState();
+      dynamicBrowserScopeActive = hasDynamicBrowserScope(state);
+      if (dynamicBrowserScopeActive) await applyState(state);
+      return;
+    }
+    await applyState();
+  }, 100);
 }
 
 async function scheduleAutoOff(state: HeaderState) {
   await chrome.alarms.clear(AUTO_OFF_ALARM);
   const now = Date.now();
-  const next = state.groups
-    .filter((group) => group.enabled && group.autoOffAt && group.autoOffAt > now)
-    .map((group) => group.autoOffAt as number)
-    .sort((left, right) => left - right)[0];
-  if (next) await chrome.alarms.create(AUTO_OFF_ALARM, { when: next });
+  const times = state.groups
+    .filter((g) => g.enabled && g.autoOffAt && g.autoOffAt > now)
+    .map((g) => g.autoOffAt!);
+  if (times.length) await chrome.alarms.create(AUTO_OFF_ALARM, { when: Math.min(...times) });
 }

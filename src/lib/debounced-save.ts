@@ -1,157 +1,99 @@
+import { toErrorMessage } from './utils';
+
 export type DebouncedSaveStatus = 'idle' | 'pending' | 'saving' | 'saved' | 'error';
 
-export type DebouncedSaveResult = {
-  ok: boolean;
-  error?: string;
-};
-
-type DebouncedSaverOptions<T> = {
+type SaveResult = { ok: boolean; error?: string };
+type Options<T> = {
   delayMs: number;
-  save: (value: T) => Promise<DebouncedSaveResult>;
+  save: (value: T) => Promise<SaveResult>;
   onSchedule?: (value: T) => void | Promise<void>;
   onStatus?: (status: DebouncedSaveStatus, error?: string) => void;
 };
 
-export type DebouncedSaver<T> = {
-  schedule: (value: T) => void;
-  cancelPending: () => void;
-  flush: () => Promise<void>;
-  retry: () => Promise<void>;
-  dispose: () => Promise<void>;
-};
-
-export function createDebouncedSaver<T>({
-  delayMs,
-  save,
-  onSchedule,
-  onStatus,
-}: DebouncedSaverOptions<T>): DebouncedSaver<T> {
+export function createDebouncedSaver<T>({ delayMs, save, onSchedule, onStatus }: Options<T>) {
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let pendingValue: T | undefined;
-  let hasPendingValue = false;
-  let pendingIsReady = false;
+  let pending: { value: T } | undefined;
+  let failed: { value: T } | undefined;
+  let ready = false;
   let inFlight: Promise<void> | undefined;
-  let failedValue: T | undefined;
-  let hasFailedValue = false;
 
-  function notify(status: DebouncedSaveStatus, error?: string) {
-    onStatus?.(status, error);
-  }
-
-  function clearDelay() {
-    if (timer === undefined) return;
+  const notify = (status: DebouncedSaveStatus, error?: string) => onStatus?.(status, error);
+  const clearTimer = () => {
     clearTimeout(timer);
     timer = undefined;
-  }
+  };
 
   function schedule(value: T) {
-    clearDelay();
-    pendingValue = value;
-    hasPendingValue = true;
-    pendingIsReady = false;
+    clearTimer();
+    pending = { value };
+    ready = false;
     notify('pending');
-    persistScheduledValue(value);
-
+    if (onSchedule) {
+      try {
+        void Promise.resolve(onSchedule(value)).catch((err) =>
+          notify('error', `Draft could not be saved: ${toErrorMessage(err, 'Unknown save error')}`),
+        );
+      } catch (err) {
+        notify('error', `Draft could not be saved: ${toErrorMessage(err, 'Unknown save error')}`);
+      }
+    }
     timer = setTimeout(() => {
       timer = undefined;
-      pendingIsReady = true;
+      ready = true;
       void startReadySave();
     }, delayMs);
   }
 
-  function persistScheduledValue(value: T) {
-    if (!onSchedule) return;
-
-    try {
-      void Promise.resolve(onSchedule(value)).catch((error: unknown) => {
-        notify('error', `Draft could not be saved: ${toErrorMessage(error)}`);
-      });
-    } catch (error) {
-      notify('error', `Draft could not be saved: ${toErrorMessage(error)}`);
-    }
-  }
-
   function cancelPending() {
-    clearDelay();
-    pendingValue = undefined;
-    hasPendingValue = false;
-    pendingIsReady = false;
+    clearTimer();
+    pending = undefined;
+    ready = false;
   }
 
   function startReadySave(): Promise<void> {
     if (inFlight) return inFlight;
-    if (!hasPendingValue || !pendingIsReady) return Promise.resolve();
-
-    const value = pendingValue as T;
-    pendingValue = undefined;
-    hasPendingValue = false;
-    pendingIsReady = false;
+    if (!pending || !ready) return Promise.resolve();
+    const { value } = pending;
+    pending = undefined;
+    ready = false;
     notify('saving');
 
-    const operation = (async () => {
-      let result: DebouncedSaveResult;
-
+    inFlight = (async () => {
+      let result: SaveResult;
       try {
         result = await save(value);
-      } catch (error) {
-        result = {
-          ok: false,
-          error: toErrorMessage(error),
-        };
+      } catch (err) {
+        result = { ok: false, error: toErrorMessage(err, 'Unknown save error') };
       }
-
-      if (hasPendingValue) {
-        notify('pending');
-      } else if (result.ok) {
-        failedValue = undefined;
-        hasFailedValue = false;
+      if (pending) notify('pending');
+      else if (result.ok) {
+        failed = undefined;
         notify('saved');
       } else {
-        failedValue = value;
-        hasFailedValue = true;
+        failed = { value };
         notify('error', result.error || 'Save failed without an error message.');
       }
-    })();
-
-    inFlight = operation.finally(() => {
+    })().finally(() => {
       inFlight = undefined;
-      if (pendingIsReady) void startReadySave();
+      if (ready) void startReadySave();
     });
-
     return inFlight;
   }
 
   async function flush() {
-    clearDelay();
-    if (hasPendingValue) pendingIsReady = true;
-
-    while (inFlight || (hasPendingValue && pendingIsReady)) {
-      if (inFlight) {
-        await inFlight;
-      } else {
-        await startReadySave();
-      }
+    clearTimer();
+    if (pending) ready = true;
+    while (inFlight || (pending && ready)) {
+      await (inFlight ?? startReadySave());
     }
   }
 
-  async function dispose() {
-    await flush();
-  }
-
   async function retry() {
-    if (!hasFailedValue || inFlight) return;
-    pendingValue = failedValue;
-    hasPendingValue = true;
-    pendingIsReady = true;
+    if (!failed || inFlight) return;
+    pending = failed;
+    ready = true;
     await flush();
   }
 
-  return { schedule, cancelPending, flush, retry, dispose };
-}
-
-function toErrorMessage(error: unknown): string {
-  if (error instanceof Error && error.message.trim()) return error.message;
-  if (typeof error === 'string' && error.trim()) return error;
-  if (typeof error === 'number' || typeof error === 'boolean') return String(error);
-  return 'Unknown save error';
+  return { schedule, cancelPending, flush, retry, dispose: flush };
 }

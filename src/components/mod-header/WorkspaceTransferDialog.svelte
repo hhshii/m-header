@@ -1,42 +1,35 @@
 <script lang="ts">
   import CheckIcon from '@lucide/svelte/icons/check';
-  import CircleAlertIcon from '@lucide/svelte/icons/circle-alert';
   import ClipboardIcon from '@lucide/svelte/icons/clipboard';
   import DownloadIcon from '@lucide/svelte/icons/download';
   import UploadIcon from '@lucide/svelte/icons/upload';
   import { onDestroy } from 'svelte';
-  import * as Alert from '@/components/ui/alert/index.js';
-  import * as Dialog from '@/components/ui/dialog/index.js';
-  import { Input } from '@/components/ui/input/index.js';
-  import { Textarea } from '@/components/ui/textarea/index.js';
-  import SelectControl from '@/components/ui/Select.svelte';
-  import Button from '@/components/ui/Button.svelte';
+  import Alert from '@/components/ui/Alert.svelte';
   import Badge from '@/components/ui/Badge.svelte';
+  import Button from '@/components/ui/Button.svelte';
+  import DialogModal from '@/components/ui/DialogModal.svelte';
+  import SelectControl from '@/components/ui/Select.svelte';
+  import Textarea from '@/components/ui/Textarea.svelte';
   import type { EditorSession } from './editor-session.svelte';
   import { downloadJson } from './editor-utils';
 
-  let {
-    session,
-    onCloseAutoFocus,
-  }: {
-    session: EditorSession;
-    onCloseAutoFocus: (event: Event) => void;
-  } = $props();
+  const META = {
+    export: ['Export profiles', 'Copy or download all profiles as portable JSON.'],
+    rules: ['Compiled DNR rules', 'Read-only preview of Chrome declarativeNetRequest rules compiled from enabled profiles.'],
+    import: ['Import profiles', 'Paste or upload a GHC JSON export to merge into or replace your profiles.'],
+  } as const;
 
+  let { session, onCloseAutoFocus }: { session: EditorSession; onCloseAutoFocus: (e: Event) => void } = $props();
   let copied = $state(false);
   let copiedTimer: number | undefined;
+  onDestroy(() => window.clearTimeout(copiedTimer));
 
-  onDestroy(() => {
-    if (copiedTimer !== undefined) window.clearTimeout(copiedTimer);
-  });
-
-  async function readFile(event: Event & { currentTarget: HTMLInputElement }) {
-    const input = event.currentTarget;
-    const file = input.files?.[0];
+  async function readFile(e: Event & { currentTarget: HTMLInputElement }) {
+    const file = e.currentTarget.files?.[0];
     if (!file) return;
     session.transferText = await file.text();
     session.transferMessage = `Loaded ${file.name}`;
-    input.value = '';
+    e.currentTarget.value = '';
   }
 
   async function copyTransferText() {
@@ -44,131 +37,85 @@
       await navigator.clipboard.writeText(session.transferText);
       session.transferMessage = 'Copied to clipboard';
       copied = true;
-      if (copiedTimer) window.clearTimeout(copiedTimer);
-      copiedTimer = window.setTimeout(() => {
-        copied = false;
-        copiedTimer = undefined;
-      }, 1800);
+      window.clearTimeout(copiedTimer);
+      copiedTimer = window.setTimeout(() => (copied = false), 1800);
     } catch {
       session.transferMessage = 'Copy failed';
     }
   }
 
-  const dialogTitle = $derived(
-    session.transferMode === 'export'
-      ? 'Export profiles'
-      : session.transferMode === 'rules'
-        ? 'Compiled DNR rules'
-        : 'Import profiles',
-  );
-  const dialogDescription = $derived(
-    session.transferMode === 'export'
-      ? 'Copy or download all profiles as portable JSON.'
-      : session.transferMode === 'rules'
-        ? 'Read-only preview of Chrome declarativeNetRequest rules compiled from enabled profiles.'
-        : 'Paste or upload a GHC JSON export to merge into or replace your profiles.',
-  );
+  const mode = $derived(session.transferMode === 'idle' ? 'import' : session.transferMode);
+  const [title, description] = $derived(META[mode]);
 </script>
 
-<Dialog.Root
-  open={true}
-  onOpenChange={(open) => {
-    if (!open) session.transferMode = 'idle';
-  }}
+<DialogModal
+  onclose={() => (session.transferMode = 'idle')}
+  class="transfer-dialog"
+  dataTestid="transfer-dialog"
+  headerClass="pr-7"
+  {title}
+  {description}
+  {onCloseAutoFocus}
 >
-  <Dialog.Content class="transfer-dialog" data-testid="transfer-dialog" {onCloseAutoFocus}>
-    <Dialog.Header class="transfer-dialog-header">
-      <div class="transfer-dialog-title-row">
-        <Dialog.Title>{dialogTitle}</Dialog.Title>
-        {#if session.transferMessage}
-          <Badge live>{session.transferMessage}</Badge>
-        {/if}
-      </div>
-      <Dialog.Description>{dialogDescription}</Dialog.Description>
-    </Dialog.Header>
+  {#snippet headerBadge()}
+    {#if session.transferMessage}<Badge live>{session.transferMessage}</Badge>{/if}
+  {/snippet}
 
-    {#if session.transferMode === 'import' && session.importMode === 'replace'}
-      <Alert.Root variant="destructive" class="replace-warning">
-        <CircleAlertIcon size={16} />
-        <div>
-          <Alert.Title>Replace mode overwrites all profiles</Alert.Title>
-          <Alert.Description>
-            All current profiles will be replaced by the imported file. You can still Undo right
-            after applying.
-          </Alert.Description>
-        </div>
-      </Alert.Root>
-    {/if}
+  {#if mode === 'import' && session.importMode === 'replace'}
+    <Alert
+      class="replace-warning"
+      title="Replace mode overwrites all profiles"
+      description="All current profiles will be replaced by the imported file. You can still Undo right after applying."
+    />
+  {/if}
 
-    <div class="transfer-toolbar">
-      {#if session.transferMode === 'import'}
-        <SelectControl
-          class="import-mode-select"
-          ariaLabel="Import behavior"
-          value={session.importMode}
-          onchange={(value) => (session.importMode = value as 'replace' | 'merge')}
-          options={[
-            { value: 'merge', label: 'Merge profiles' },
-            { value: 'replace', label: 'Replace all' },
-          ]}
-        />
-        <label class="file-button" title="Choose a JSON file">
-          <Input type="file" accept="application/json,.json" onchange={readFile} />
-          <UploadIcon size={14} />
-          <span>Load file</span>
-        </label>
-        <Button
-          class="ms-auto"
-          kind={session.importMode === 'replace' ? 'dangerGhost' : 'primary'}
-          dataTestid="apply-local-import"
-          disabled={!session.transferText.trim()}
-          onclick={() => session.applyImport()}
-        >
-          <CheckIcon size={14} />
-          <span>{session.importMode === 'replace' ? 'Replace all' : 'Merge'}</span>
-        </Button>
-      {:else if session.transferMode === 'export'}
-        <Button
-          kind="secondary"
-          ariaLabel="Copy export JSON"
-          title="Copy export JSON"
-          onclick={() => void copyTransferText()}
-        >
-          {#if copied}<CheckIcon size={14} />{:else}<ClipboardIcon size={14} />{/if}
-          <span>{copied ? 'Copied' : 'Copy JSON'}</span>
-        </Button>
-        <Button
-          kind="primary"
-          ariaLabel="Download export JSON"
-          title="Download export JSON"
-          onclick={() => downloadJson(session.transferText)}
-        >
-          <DownloadIcon size={14} />
-          <span>Download .json</span>
-        </Button>
-      {:else if session.transferMode === 'rules'}
-        <Button
-          kind="secondary"
-          ariaLabel="Copy compiled DNR rules"
-          title="Copy compiled DNR rules JSON"
-          onclick={() => void copyTransferText()}
-        >
-          {#if copied}<CheckIcon size={14} />{:else}<ClipboardIcon size={14} />{/if}
-          <span>{copied ? 'Copied' : 'Copy JSON'}</span>
+  <div class="flex flex-wrap items-center gap-2">
+    {#if mode === 'import'}
+      <SelectControl
+        class="w-[148px]"
+        ariaLabel="Import behavior"
+        value={session.importMode}
+        onchange={(v) => (session.importMode = v as 'replace' | 'merge')}
+        options={[{ value: 'merge', label: 'Merge profiles' }, { value: 'replace', label: 'Replace all' }]}
+      />
+      <label class="relative inline-flex h-[30px] cursor-pointer items-center gap-[6px] rounded-(--radius-control) border border-input bg-background px-[10px] text-[12px] font-medium text-foreground hover:bg-accent" title="Choose a JSON file">
+        <input class="absolute inset-0 size-full cursor-pointer opacity-0" type="file" accept="application/json,.json" onchange={readFile} />
+        <UploadIcon size={14} /><span>Load file</span>
+      </label>
+      <Button
+        class="ms-auto"
+        kind={session.importMode === 'replace' ? 'dangerGhost' : 'primary'}
+        dataTestid="apply-local-import"
+        disabled={!session.transferText.trim()}
+        onclick={() => session.applyImport()}
+      >
+        <CheckIcon size={14} /><span>{session.importMode === 'replace' ? 'Replace all' : 'Merge'}</span>
+      </Button>
+    {:else}
+      <Button
+        kind="secondary"
+        ariaLabel={mode === 'export' ? 'Copy export JSON' : 'Copy compiled DNR rules'}
+        title={mode === 'export' ? 'Copy export JSON' : 'Copy compiled DNR rules JSON'}
+        onclick={() => void copyTransferText()}
+      >
+        {#if copied}<CheckIcon size={14} />{:else}<ClipboardIcon size={14} />{/if}
+        <span>{copied ? 'Copied' : 'Copy JSON'}</span>
+      </Button>
+      {#if mode === 'export'}
+        <Button kind="primary" ariaLabel="Download export JSON" title="Download export JSON" onclick={() => downloadJson(session.transferText)}>
+          <DownloadIcon size={14} /><span>Download .json</span>
         </Button>
       {/if}
-    </div>
+    {/if}
+  </div>
 
-    <Textarea
-      data-testid="local-json"
-      class="mono-field transfer-textarea"
-      aria-label={session.transferMode === 'rules' ? 'Compiled DNR rules JSON' : 'Profile JSON'}
-      readonly={session.transferMode !== 'import'}
-      spellcheck="false"
-      placeholder={session.transferMode === 'import'
-        ? 'Paste exported GHC JSON here or load a .json file...'
-        : ''}
-      bind:value={session.transferText}
-    />
-  </Dialog.Content>
-</Dialog.Root>
+  <Textarea
+    data-testid="local-json"
+    class="min-h-[220px] max-h-80 resize-y overflow-y-auto bg-background font-mono text-[12px] leading-[1.45]"
+    aria-label={mode === 'rules' ? 'Compiled DNR rules JSON' : 'Profile JSON'}
+    readonly={mode !== 'import'}
+    spellcheck="false"
+    placeholder={mode === 'import' ? 'Paste exported GHC JSON here or load a .json file...' : ''}
+    bind:value={session.transferText}
+  />
+</DialogModal>

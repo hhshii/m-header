@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { hostToUrlRegex } from '@/lib/current-host';
-import { DEFAULT_RESOURCE_TYPES } from '@/lib/resource-types';
-import type { HeaderGroup } from '@/lib/types';
+import { hostToUrlRegex } from '@/lib/browser-scope';
+import { dom, flt, hdr } from '@/lib/test-helpers';
+import { DEFAULT_RESOURCE_TYPES } from '@/lib/types';
 import {
   createFilter,
   createGroup,
@@ -17,199 +17,107 @@ import {
 } from './editor-utils';
 
 describe('Svelte editor utilities', () => {
-  it('creates a complete empty profile with default resource types', () => {
-    const group = createGroup(3);
+  it('creates, duplicates, toggles, and removes profiles cleanly', () => {
+    expect(createGroup(3)).toMatchObject({
+      name: 'Profile 3',
+      enabled: true,
+      resourceTypes: DEFAULT_RESOURCE_TYPES,
+      requestHeaders: [],
+      browserFilters: [],
+    });
 
-    expect(group.name).toBe('Profile 3');
-    expect(group.enabled).toBe(true);
-    expect(group.resourceTypes).toEqual(DEFAULT_RESOURCE_TYPES);
-    expect(group.requestHeaders).toEqual([]);
-    expect(group.browserFilters).toEqual([]);
-  });
-
-  it('duplicates nested rows with fresh identities', () => {
-    const source: HeaderGroup = {
+    const src = {
       ...createGroup(1),
       id: 'source',
-      requestHeaders: [
-        { id: 'header-1', enabled: true, name: 'X-Test', value: 'yes', operation: 'set' },
-      ],
-      filters: [{ id: 'filter-1', enabled: true, pattern: 'example.test' }],
+      requestHeaders: [hdr('X-Test', 'yes', { id: 'header-1' })],
+      filters: [flt('example.test', { id: 'filter-1' })],
     };
-
-    const copy = duplicateGroup(source);
-
-    expect(copy.id).not.toBe(source.id);
-    expect(copy.requestHeaders[0].id).not.toBe(source.requestHeaders[0].id);
-    expect(copy.filters[0].id).not.toBe(source.filters[0].id);
+    const copy = duplicateGroup(src);
+    expect(copy.id).not.toBe(src.id);
+    expect(copy.requestHeaders[0].id).not.toBe('header-1');
+    expect(copy.filters[0].id).not.toBe('filter-1');
     expect(copy.requestHeaders[0].name).toBe('X-Test');
-  });
 
-  it('enables only the requested profile and selects it', () => {
-    const first = { ...createGroup(1), id: 'first', enabled: true };
-    const second = { ...createGroup(2), id: 'second', enabled: false };
-    const third = { ...createGroup(3), id: 'third', enabled: true };
-
-    const state = enableOnlyGroup(
-      { activeGroupId: first.id, groups: [first, second, third] },
-      second.id,
-    );
-
-    expect(state.activeGroupId).toBe(second.id);
-    expect(state.groups.map((group) => group.enabled)).toEqual([false, true, false]);
-  });
-
-  it('enables or disables all profiles without changing the selection', () => {
-    const first = { ...createGroup(1), id: 'first', enabled: true };
-    const second = { ...createGroup(2), id: 'second', enabled: false };
-    const source = { activeGroupId: second.id, groups: [first, second] };
-
-    const disabled = setAllGroupsEnabled(source, false);
-    const enabled = setAllGroupsEnabled(disabled, true);
-
-    expect(disabled.activeGroupId).toBe(second.id);
-    expect(disabled.groups.map((group) => group.enabled)).toEqual([false, false]);
-    expect(enabled.groups.map((group) => group.enabled)).toEqual([true, true]);
-  });
-
-  it('removes a profile without changing an unrelated selection', () => {
-    const first = { ...createGroup(1), id: 'first' };
-    const second = { ...createGroup(2), id: 'second' };
-    const third = { ...createGroup(3), id: 'third' };
-
-    const state = removeGroup(
-      { activeGroupId: first.id, groups: [first, second, third] },
-      second.id,
-    );
-
-    expect(state.activeGroupId).toBe(first.id);
-    expect(state.groups.map((group) => group.id)).toEqual(['first', 'third']);
-  });
-
-  it('selects the nearest remaining profile after deleting the active one', () => {
-    const first = { ...createGroup(1), id: 'first' };
-    const second = { ...createGroup(2), id: 'second' };
-    const third = { ...createGroup(3), id: 'third' };
-
-    const state = removeGroup(
-      { activeGroupId: second.id, groups: [first, second, third] },
-      second.id,
-    );
-
-    expect(state.activeGroupId).toBe(third.id);
-    expect(removeGroup({ activeGroupId: first.id, groups: [first] }, first.id).groups).toHaveLength(
-      1,
-    );
-  });
-
-  it('recognizes default resource visibility and sorts header names naturally', () => {
-    expect(isResourceFilterVisible([...DEFAULT_RESOURCE_TYPES])).toBe(false);
-    expect(isResourceFilterVisible(['main_frame'])).toBe(true);
-
-    const headers = [
-      { id: '2', enabled: true, name: 'X-Header-10', value: 'b', operation: 'set' as const },
-      { id: '1', enabled: true, name: 'X-Header-2', value: 'a', operation: 'set' as const },
+    const [a, b, c] = [
+      { ...createGroup(1), id: 'first', enabled: true },
+      { ...createGroup(2), id: 'second', enabled: false },
+      { ...createGroup(3), id: 'third', enabled: true },
     ];
-    expect(sortHeaders(headers).map((header) => header.id)).toEqual(['1', '2']);
+    const onlyB = enableOnlyGroup({ activeGroupId: a.id, groups: [a, b, c] }, b.id);
+    expect([onlyB.activeGroupId, onlyB.groups.map((g) => g.enabled)]).toEqual([
+      b.id,
+      [false, true, false],
+    ]);
+
+    const off = setAllGroupsEnabled({ activeGroupId: b.id, groups: [a, b] }, false);
+    expect([
+      off.activeGroupId,
+      off.groups.map((g) => g.enabled),
+      setAllGroupsEnabled(off, true).groups.map((g) => g.enabled),
+    ]).toEqual([b.id, [false, false], [true, true]]);
+
+    expect(removeGroup({ activeGroupId: a.id, groups: [a, b, c] }, b.id)).toMatchObject({
+      activeGroupId: a.id,
+      groups: [a, c],
+    });
+    expect(removeGroup({ activeGroupId: b.id, groups: [a, b, c] }, b.id).activeGroupId).toBe(c.id);
+    expect(removeGroup({ activeGroupId: a.id, groups: [a] }, a.id).groups).toHaveLength(1);
   });
 
-  it('keeps incomplete enabled rows as drafts until they are ready to apply', () => {
-    const group = createGroup(1);
-    group.requestHeaders = [
-      { id: 'new-header', enabled: true, name: '', value: '', operation: 'set' },
-    ];
-    const state = { activeGroupId: group.id, groups: [group] };
+  it('handles resource visibility, sorting, draft readiness, filter prefill, pluralize, and tab matching', () => {
+    expect([
+      isResourceFilterVisible([...DEFAULT_RESOURCE_TYPES]),
+      isResourceFilterVisible(['main_frame']),
+    ]).toEqual([false, true]);
+    expect(
+      sortHeaders([hdr('X-Header-10', 'b', { id: '2' }), hdr('X-Header-2', 'a', { id: '1' })]).map(
+        (h) => h.id,
+      ),
+    ).toEqual(['1', '2']);
 
-    expect(isStateReadyToApply(state)).toBe(false);
+    const draft = { ...createGroup(1), requestHeaders: [hdr('', '', { id: 'new' })] };
+    expect(isStateReadyToApply({ activeGroupId: draft.id, groups: [draft] })).toBe(false);
     expect(
       isStateReadyToApply({
-        ...state,
-        groups: [
-          {
-            ...group,
-            requestHeaders: [
-              {
-                ...group.requestHeaders[0],
-                name: 'X-Debug',
-                value: 'enabled',
-              },
-            ],
-          },
-        ],
+        activeGroupId: draft.id,
+        groups: [{ ...draft, requestHeaders: [hdr('X-Debug', 'enabled', { id: 'new' })] }],
       }),
     ).toBe(true);
-  });
 
-  it('creates a regex filter when prefilled with the current host regex and falls back to contains when blank', () => {
-    const prefilled = createFilter(hostToUrlRegex('api.example.com'));
-    const fallback = createFilter('');
-
-    expect(prefilled).toMatchObject({
+    expect(createFilter(hostToUrlRegex('api.example.com'))).toMatchObject({
       enabled: true,
       matchType: 'regex',
       pattern: '^https?://(?:[^/]+\\.)?api\\.example\\.com(?::[0-9]+)?(?:/|$)',
     });
-    expect(fallback).toMatchObject({
-      enabled: true,
-      matchType: 'contains',
-      pattern: '',
-    });
-  });
+    expect(createFilter('')).toMatchObject({ enabled: true, matchType: 'contains', pattern: '' });
+    expect([
+      pluralize(0, 'rule'),
+      pluralize(1, 'rule'),
+      pluralize(2, 'rule'),
+      pluralize(1, 'issue'),
+    ]).toEqual(['0 rules', '1 rule', '2 rules', '1 issue']);
 
-  it('formats singular and plural counts cleanly', () => {
-    expect(pluralize(0, 'rule')).toBe('0 rules');
-    expect(pluralize(1, 'rule')).toBe('1 rule');
-    expect(pluralize(2, 'rule')).toBe('2 rules');
-    expect(pluralize(1, 'issue')).toBe('1 issue');
-  });
-
-  it('evaluates active tab matching across filters, domains, and browser scopes', () => {
     const matched = {
       ...createGroup(1),
       id: 'matched',
-      requestHeaders: [
-        { id: 'h1', enabled: true, name: 'X-Env', value: 'dev', operation: 'set' as const },
-      ],
-      domainFilters: [
-        {
-          id: 'd1',
-          enabled: true,
-          domain: 'example.com',
-          excluded: false,
-          target: 'request' as const,
-        },
-      ],
-      filters: [
-        { id: 'f1', enabled: true, pattern: 'api.example.com/v1', matchType: 'contains' as const },
-      ],
+      requestHeaders: [hdr('X-Env', 'dev')],
+      domainFilters: [dom('example.com')],
+      filters: [flt('api.example.com/v1', { matchType: 'contains' })],
     };
     const excluded = {
       ...createGroup(2),
       id: 'excluded',
-      requestHeaders: [
-        { id: 'h2', enabled: true, name: 'X-No', value: '1', operation: 'set' as const },
-      ],
-      domainFilters: [
-        {
-          id: 'd2',
-          enabled: true,
-          domain: 'api.example.com',
-          excluded: true,
-          target: 'request' as const,
-        },
-      ],
+      requestHeaders: [hdr('X-No', '1', { id: 'h2' })],
+      domainFilters: [dom('api.example.com', { id: 'd2', excluded: true })],
     };
     const wrongTab = {
       ...createGroup(3),
       id: 'wrong-tab',
-      requestHeaders: [
-        { id: 'h3', enabled: true, name: 'X-Tab', value: '1', operation: 'set' as const },
-      ],
+      requestHeaders: [hdr('X-Tab', '1', { id: 'h3' })],
       browserFilters: [
-        { id: 'b1', enabled: true, type: 'tab' as const, scopeId: 99, label: 'Other tab' },
+        { id: 'b1', enabled: true, type: 'tab' as const, scopeId: 99, label: 'Other' },
       ],
     };
-
     const tab = {
       url: 'https://api.example.com/v1/users',
       hostname: 'api.example.com',
@@ -223,17 +131,12 @@ describe('Svelte editor utilities', () => {
     expect(
       evaluateTabMatch({ activeGroupId: excluded.id, groups: [excluded, wrongTab] }, tab),
     ).toEqual({ kind: 'unmatched', hostname: tab.hostname });
-  });
 
-  it('distinguishes paused profiles, missing rules, and an unavailable web page', () => {
-    const profile = createGroup(1);
-    const state = { activeGroupId: profile.id, groups: [profile] };
-    const tab = { url: 'https://example.com/', hostname: 'example.com' };
-
-    expect(evaluateTabMatch(setAllGroupsEnabled(state, false), tab)).toEqual({
-      kind: 'paused',
-    });
-    expect(evaluateTabMatch(state, tab)).toEqual({ kind: 'no-rules' });
-    expect(evaluateTabMatch(state, null)).toEqual({ kind: 'unavailable' });
+    const empty = { activeGroupId: 'p1', groups: [{ ...createGroup(1), id: 'p1' }] };
+    expect([
+      evaluateTabMatch(setAllGroupsEnabled(empty, false), tab),
+      evaluateTabMatch(empty, tab),
+      evaluateTabMatch(empty, null),
+    ]).toEqual([{ kind: 'paused' }, { kind: 'no-rules' }, { kind: 'unavailable' }]);
   });
 });
