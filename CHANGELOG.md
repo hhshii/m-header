@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.3](https://github.com/hhshii/m-header/compare/v0.5.2...v0.5.3) (2026-12-05)
+
+
+### Performance Improvements
+
+* halve codebase size and shrink extension bundles ([#8](https://github.com/hhshii/m-header/issues/8)) ([d832fda](https://github.com/hhshii/m-header/commit/d832fdaf2a08c46cecc5474dd79502d9c9c31918))
+
 ## [0.5.2](https://github.com/hhshii/m-header/compare/v0.5.1...v0.5.2) (2026-12-05)
 
 
