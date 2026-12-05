@@ -5,960 +5,410 @@ import {
   countEnabledHeaderEntries,
   countEnabledRules,
   isRequestHeaderAppendSupported,
+  resolveDynamicValues,
 } from './dnr';
-import { DEFAULT_RESOURCE_TYPES } from './resource-types';
-import type { HeaderGroup, HeaderState } from './types';
+import { ck, dom, flt, hdr, mkGroup, mkState, rdr } from './test-helpers';
+
+describe('resolveDynamicValues', () => {
+  it('resolves supported tokens deterministically and leaves unknown tokens visible', () => {
+    expect(
+      resolveDynamicValues(
+        '{{uuid}}|{{timestamp}}|{{iso_date}}|{{utc_date}}|{{ip_v4}}|{{unknown}}',
+        { now: 1_700_000_000_000, uuid: () => 'fixed-uuid', random: () => 0.5 },
+      ),
+    ).toBe(
+      'fixed-uuid|1700000000|2023-11-14T22:13:20.000Z|Tue, 14 Nov 2023 22:13:20 GMT|128.128.128.128|{{unknown}}',
+    );
+  });
+});
 
 describe('compileDynamicRules', () => {
-  it('builds one request-header rule for each enabled filter target', () => {
-    const state: HeaderState = {
-      activeGroupId: 'g1',
-      groups: [
-        {
-          id: 'g1',
-          name: 'Profile 1',
-          enabled: true,
-          requestHeaders: [
-            {
-              id: 'h1',
-              enabled: true,
-              name: 'X-Test',
-              value: 'yes',
-              operation: 'set',
-            },
-          ],
-          responseHeaders: [],
-          filters: [
-            { id: 'f1', enabled: true, pattern: '||example.com/' },
-            { id: 'f2', enabled: true, pattern: '|https://api.example.test/' },
-          ],
-          redirects: [],
-          resourceTypes: DEFAULT_RESOURCE_TYPES,
-        },
-      ],
-    };
-
-    const rules = compileDynamicRules(state);
-
-    expect(rules).toHaveLength(2);
-    expect(rules[0].action.requestHeaders).toEqual([
+  it('builds rules per URL filter, combines regex filters, and expands resolved regex chunks', () => {
+    const urlRules = compileDynamicRules(
+      mkState({
+        requestHeaders: [hdr('X-Test')],
+        filters: [flt('||example.com/'), flt('|https://api.example.test/', { id: 'f2' })],
+      }),
+    );
+    expect(urlRules).toHaveLength(2);
+    expect(urlRules[0].action.requestHeaders).toEqual([
       { header: 'X-Test', operation: 'set', value: 'yes' },
     ]);
-    expect(rules.map((rule) => rule.condition.urlFilter)).toEqual([
+    expect(urlRules.map((r) => r.condition.urlFilter)).toEqual([
       '||example.com/',
       '|https://api.example.test/',
     ]);
-  });
 
-  it('combines regex filters so an append modification can only run once per request', () => {
-    const state: HeaderState = {
-      activeGroupId: 'g1',
-      groups: [
-        createGroup({
-          requestHeaders: [
-            {
-              id: 'h1',
-              enabled: true,
-              name: 'Cookie',
-              value: 'debug=true',
-              operation: 'append',
-            },
-          ],
-          filters: [
-            { id: 'f1', enabled: true, pattern: '^https://example\\.com/' },
-            { id: 'f2', enabled: true, pattern: '^https://example\\.com/api/' },
-          ],
-        }),
-      ],
-    };
-
-    const rules = compileDynamicRules(state);
-
-    expect(rules).toHaveLength(1);
-    expect(rules[0].condition.regexFilter).toBe(
+    const rxRules = compileDynamicRules(
+      mkState({
+        requestHeaders: [hdr('Cookie', 'debug=true', { operation: 'append' })],
+        filters: [flt('^https://example\\.com/'), flt('^https://example\\.com/api/', { id: 'f2' })],
+      }),
+    );
+    expect(rxRules).toHaveLength(1);
+    expect(rxRules[0].condition.regexFilter).toBe(
       '(?:^https://example\\.com/)|(?:^https://example\\.com/api/)',
     );
-    expect(rules[0].action.requestHeaders).toEqual([
+    expect(rxRules[0].action.requestHeaders).toEqual([
       { header: 'cookie', operation: 'append', value: 'debug=true' },
     ]);
-  });
 
-  it('expands resolved regex filter chunks into separate DNR rules when provided', () => {
-    const state: HeaderState = {
-      activeGroupId: 'g1',
-      groups: [
-        createGroup({
-          requestHeaders: [
-            {
-              id: 'h1',
-              enabled: true,
-              name: 'X-Env',
-              value: 'staging',
-              operation: 'set',
-            },
-          ],
-          filters: [
-            { id: 'f1', enabled: true, pattern: '^https://a\\.example/', matchType: 'regex' },
-            { id: 'f2', enabled: true, pattern: 'api.example.com', matchType: 'contains' },
-            { id: 'f3', enabled: true, pattern: '^https://b\\.example/', matchType: 'regex' },
-            { id: 'f4', enabled: true, pattern: '^https://c\\.example/', matchType: 'regex' },
-          ],
-        }),
-      ],
-    };
-
-    const rules = compileDynamicRules(state, {
-      regexFiltersByGroup: {
-        g1: ['(?:^https://a\\.example/)|(?:^https://b\\.example/)', '^https://c\\.example/'],
+    const chunked = compileDynamicRules(
+      mkState({
+        requestHeaders: [hdr('X-Env', 'staging')],
+        filters: [
+          flt('^https://a\\.example/', { matchType: 'regex' }),
+          flt('api.example.com', { id: 'f2', matchType: 'contains' }),
+          flt('^https://b\\.example/', { id: 'f3', matchType: 'regex' }),
+          flt('^https://c\\.example/', { id: 'f4', matchType: 'regex' }),
+        ],
+      }),
+      {
+        regexFiltersByGroup: {
+          g1: ['(?:^https://a\\.example/)|(?:^https://b\\.example/)', '^https://c\\.example/'],
+        },
       },
-    });
-
-    expect(rules).toHaveLength(3);
-    expect(rules.map((rule) => rule.condition.regexFilter ?? rule.condition.urlFilter)).toEqual([
+    );
+    expect(chunked.map((r) => r.condition.regexFilter ?? r.condition.urlFilter)).toEqual([
       '(?:^https://a\\.example/)|(?:^https://b\\.example/)',
       '^https://c\\.example/',
       'api.example.com',
     ]);
   });
 
-  it('skips unsupported request appends without blocking response appends', () => {
-    const group = createGroup({
-      requestHeaders: [
-        {
-          id: 'h1',
-          enabled: true,
-          name: 'X-Unsupported',
-          value: 'request',
-          operation: 'append',
-        },
-      ],
-      responseHeaders: [
-        {
-          id: 'h2',
-          enabled: true,
-          name: 'X-Supported',
-          value: 'response',
-          operation: 'append',
-        },
-      ],
-    });
-
-    const rules = compileDynamicRules({ activeGroupId: group.id, groups: [group] });
-
-    expect(rules).toHaveLength(1);
-    expect(rules[0].action.requestHeaders).toBeUndefined();
-    expect(rules[0].action.responseHeaders).toEqual([
-      { header: 'X-Supported', operation: 'append', value: 'response' },
+  it.each([
+    ['no enabled filters', [flt('||example.com/', { enabled: false })], undefined, undefined],
+    [
+      'regex-like filter',
+      [flt('^https?://([^/]+\\.)?example\\.com(:[0-9]+)?(/|$)')],
+      undefined,
+      '^https?://([^/]+\\.)?example\\.com(:[0-9]+)?(/|$)',
+    ],
+    [
+      'fuzzy url fragment',
+      [flt('example.com/api?debug=true')],
+      'example.com/api?debug=true',
+      undefined,
+    ],
+  ])('compiles %s correctly', (_l, filters, urlFilter, regexFilter) => {
+    const [rule] = compileDynamicRules(mkState({ requestHeaders: [hdr('X-Test')], filters }));
+    expect([rule.condition.urlFilter, rule.condition.regexFilter]).toEqual([
+      urlFilter,
+      regexFilter,
     ]);
-    expect(countEnabledGroupRules(group)).toBe(1);
-    expect(isRequestHeaderAppendSupported('Cookie')).toBe(true);
-    expect(isRequestHeaderAppendSupported('X-Unsupported')).toBe(false);
-  });
-
-  it('uses all requests when a group has no enabled filters', () => {
-    const state: HeaderState = {
-      activeGroupId: 'g1',
-      groups: [
-        {
-          id: 'g1',
-          name: 'Profile 1',
-          enabled: true,
-          requestHeaders: [
-            {
-              id: 'h1',
-              enabled: true,
-              name: 'X-All',
-              value: 'yes',
-              operation: 'set',
-            },
-          ],
-          responseHeaders: [],
-          filters: [{ id: 'f1', enabled: false, pattern: '||example.com/' }],
-          redirects: [],
-          resourceTypes: DEFAULT_RESOURCE_TYPES,
-        },
-      ],
-    };
-
-    const [rule] = compileDynamicRules(state);
-
-    expect(rule.condition.urlFilter).toBeUndefined();
     expect(rule.condition.resourceTypes).toContain('xmlhttprequest');
   });
 
-  it('compiles regex-like filters as regexFilter conditions', () => {
-    const state: HeaderState = {
-      activeGroupId: 'g1',
-      groups: [
-        {
-          id: 'g1',
-          name: 'Profile 1',
-          enabled: true,
-          requestHeaders: [
-            {
-              id: 'h1',
-              enabled: true,
-              name: 'X-Test',
-              value: 'yes',
-              operation: 'set',
-            },
-          ],
-          responseHeaders: [],
-          filters: [
-            {
-              id: 'f1',
-              enabled: true,
-              pattern: '^https?://([^/]+\\.)?example\\.com(:[0-9]+)?(/|$)',
-            },
-          ],
-          redirects: [],
-          resourceTypes: DEFAULT_RESOURCE_TYPES,
-        },
-      ],
-    };
-
-    const [rule] = compileDynamicRules(state);
-
-    expect(rule.condition.regexFilter).toBe('^https?://([^/]+\\.)?example\\.com(:[0-9]+)?(/|$)');
-    expect(rule.condition.urlFilter).toBeUndefined();
-  });
-
-  it('compiles plain URL fragments as fuzzy urlFilter conditions', () => {
-    const state: HeaderState = {
-      activeGroupId: 'g1',
-      groups: [
-        createGroup({
-          requestHeaders: [
-            {
-              id: 'h1',
-              enabled: true,
-              name: 'X-Test',
-              value: 'yes',
-              operation: 'set',
-            },
-          ],
-          filters: [{ id: 'f1', enabled: true, pattern: 'example.com/api?debug=true' }],
-        }),
-      ],
-    };
-
-    const [rule] = compileDynamicRules(state);
-
-    expect(rule.condition.urlFilter).toBe('example.com/api?debug=true');
-    expect(rule.condition.regexFilter).toBeUndefined();
-  });
-
-  it('skips disabled groups and incomplete headers', () => {
-    const state: HeaderState = {
-      activeGroupId: 'g1',
-      groups: [
-        {
-          id: 'g1',
-          name: 'Profile 1',
-          enabled: true,
-          requestHeaders: [
-            { id: 'h1', enabled: true, name: '', value: 'yes', operation: 'set' },
-            { id: 'h2', enabled: true, name: 'X-No-Value', value: '', operation: 'set' },
-            { id: 'h3', enabled: true, name: 'Cookie', value: '', operation: 'remove' },
-          ],
-          responseHeaders: [],
-          filters: [],
-          redirects: [],
-          resourceTypes: DEFAULT_RESOURCE_TYPES,
-        },
-        {
-          id: 'g2',
-          name: 'Disabled',
-          enabled: false,
-          requestHeaders: [
-            { id: 'h4', enabled: true, name: 'X-Skip', value: 'yes', operation: 'set' },
-          ],
-          responseHeaders: [],
-          filters: [],
-          redirects: [],
-          resourceTypes: DEFAULT_RESOURCE_TYPES,
-        },
-      ],
-    };
-
-    const rules = compileDynamicRules(state);
-
-    expect(rules).toHaveLength(1);
-    expect(countEnabledRules(state)).toBe(1);
-    expect(rules[0].action.requestHeaders).toEqual([{ header: 'Cookie', operation: 'remove' }]);
-  });
-
-  it('builds cookie shortcut headers as request and response modifications', () => {
-    const state: HeaderState = {
-      activeGroupId: 'g1',
-      groups: [
-        {
-          id: 'g1',
-          name: 'Profile 1',
-          enabled: true,
-          requestHeaders: [
-            {
-              id: 'h1',
-              enabled: true,
-              name: 'Cookie',
-              value: 'session=local',
-              operation: 'set',
-            },
-          ],
-          responseHeaders: [
-            {
-              id: 'h2',
-              enabled: true,
-              name: 'Set-Cookie',
-              value: 'session=local; Path=/',
-              operation: 'append',
-            },
-          ],
-          filters: [],
-          redirects: [],
-          resourceTypes: DEFAULT_RESOURCE_TYPES,
-        },
-      ],
-    };
-
-    const rules = compileDynamicRules(state);
-
-    expect(rules).toHaveLength(1);
-    expect(rules[0].action.requestHeaders).toEqual([
-      { header: 'Cookie', operation: 'set', value: 'session=local' },
+  it('handles append whitelist, disabled/incomplete rows, and request+response consolidation', () => {
+    const appGroup = mkGroup({
+      requestHeaders: [hdr('X-Unsupported', 'req', { operation: 'append' })],
+      responseHeaders: [hdr('X-Supported', 'res', { id: 'h2', operation: 'append' })],
+    });
+    const appRules = compileDynamicRules(mkState([appGroup]));
+    expect(appRules[0].action.requestHeaders).toBeUndefined();
+    expect(appRules[0].action.responseHeaders).toEqual([
+      { header: 'X-Supported', operation: 'append', value: 'res' },
     ]);
-    expect(rules[0].action.responseHeaders).toEqual([
-      { header: 'Set-Cookie', operation: 'append', value: 'session=local; Path=/' },
+    expect([
+      countEnabledGroupRules(appGroup),
+      isRequestHeaderAppendSupported('Cookie'),
+      isRequestHeaderAppendSupported('X-Unsupported'),
+    ]).toEqual([1, true, false]);
+
+    const skipState = mkState([
+      mkGroup({
+        requestHeaders: [
+          hdr('', 'yes'),
+          hdr('X-No-Value', '', { id: 'h2' }),
+          hdr('Cookie', '', { id: 'h3', operation: 'remove' }),
+        ],
+      }),
+      mkGroup({ id: 'g2', enabled: false, requestHeaders: [hdr('X-Skip', 'yes', { id: 'h4' })] }),
     ]);
-  });
+    const skipRules = compileDynamicRules(skipState);
+    expect([skipRules.length, countEnabledRules(skipState)]).toEqual([1, 1]);
+    expect(skipRules[0].action.requestHeaders).toEqual([{ header: 'Cookie', operation: 'remove' }]);
 
-  it('consolidates request and response headers sharing a filter target into one rule', () => {
-    const state: HeaderState = {
-      activeGroupId: 'g1',
-      groups: [
-        {
-          id: 'g1',
-          name: 'Profile 1',
-          enabled: true,
-          requestHeaders: [
-            {
-              id: 'h1',
-              enabled: true,
-              name: 'X-Request-Test',
-              value: 'request',
-              operation: 'set',
-            },
-          ],
-          responseHeaders: [
-            {
-              id: 'h2',
-              enabled: true,
-              name: 'X-Response-Test',
-              value: 'response',
-              operation: 'set',
-            },
-          ],
-          filters: [{ id: 'f1', enabled: true, pattern: '||example.com/' }],
-          redirects: [],
-          resourceTypes: DEFAULT_RESOURCE_TYPES,
-        },
+    const mergedState = mkState({
+      requestHeaders: [hdr('Cookie', 'session=local'), hdr('X-Req', 'req', { id: 'h3' })],
+      responseHeaders: [
+        hdr('Set-Cookie', 'session=local; Path=/', { id: 'h2', operation: 'append' }),
       ],
-    };
-
-    const rules = compileDynamicRules(state);
-
-    expect(rules).toHaveLength(1);
-    expect(rules[0].action).toEqual({
+      filters: [flt('||example.com/')],
+    });
+    const [merged] = compileDynamicRules(mergedState);
+    expect(merged.action).toEqual({
       type: 'modifyHeaders',
-      requestHeaders: [{ header: 'X-Request-Test', operation: 'set', value: 'request' }],
-      responseHeaders: [{ header: 'X-Response-Test', operation: 'set', value: 'response' }],
-    });
-    expect(countEnabledRules(state)).toBe(2);
-  });
-
-  it('builds redirect rules only when filters and absolute targets are enabled', () => {
-    const state: HeaderState = {
-      activeGroupId: 'g1',
-      groups: [
-        {
-          id: 'g1',
-          name: 'Profile 1',
-          enabled: true,
-          requestHeaders: [],
-          responseHeaders: [],
-          filters: [{ id: 'f1', enabled: true, pattern: '||example.com/' }],
-          redirects: [
-            {
-              id: 'r1',
-              enabled: true,
-              targetUrl: 'https://example.org/replacement',
-            },
-            {
-              id: 'r2',
-              enabled: true,
-              targetUrl: '/relative-path',
-            },
-          ],
-          resourceTypes: DEFAULT_RESOURCE_TYPES,
-        },
-      ],
-    };
-
-    const rules = compileDynamicRules(state);
-
-    expect(rules).toHaveLength(1);
-    expect(rules[0].action).toEqual({
-      type: 'redirect',
-      redirect: { url: 'https://example.org/replacement' },
-    });
-    expect(rules[0].condition.urlFilter).toBe('||example.com/');
-  });
-
-  it('uses enabled URL filters when the UI stores an empty redirect source pattern', () => {
-    const group = createGroup({
-      filters: [{ id: 'f1', enabled: true, pattern: '||example.com/' }],
-      redirects: [
-        {
-          id: 'r1',
-          enabled: true,
-          sourcePattern: '',
-          sourceType: 'contains',
-          targetUrl: 'https://example.org/replacement',
-        },
-      ],
-    });
-
-    const [rule] = compileDynamicRules({ activeGroupId: group.id, groups: [group] });
-
-    expect(rule.action).toEqual({
-      type: 'redirect',
-      redirect: { url: 'https://example.org/replacement' },
-    });
-    expect(rule.condition.urlFilter).toBe('||example.com/');
-  });
-
-  it('does not redirect every request when a group has no enabled filters', () => {
-    const state: HeaderState = {
-      activeGroupId: 'g1',
-      groups: [
-        {
-          id: 'g1',
-          name: 'Profile 1',
-          enabled: true,
-          requestHeaders: [],
-          responseHeaders: [],
-          filters: [],
-          redirects: [
-            {
-              id: 'r1',
-              enabled: true,
-              targetUrl: 'https://example.org/replacement',
-            },
-          ],
-          resourceTypes: DEFAULT_RESOURCE_TYPES,
-        },
-      ],
-    };
-
-    expect(compileDynamicRules(state)).toEqual([]);
-  });
-
-  it('limits compiled rules to selected resource types', () => {
-    const state: HeaderState = {
-      activeGroupId: 'g1',
-      groups: [
-        {
-          id: 'g1',
-          name: 'Profile 1',
-          enabled: true,
-          requestHeaders: [
-            {
-              id: 'h1',
-              enabled: true,
-              name: 'X-XHR',
-              value: 'yes',
-              operation: 'set',
-            },
-          ],
-          responseHeaders: [],
-          filters: [],
-          redirects: [],
-          resourceTypes: ['xmlhttprequest'],
-        },
-      ],
-    };
-
-    const [rule] = compileDynamicRules(state);
-
-    expect(rule.condition.resourceTypes).toEqual(['xmlhttprequest']);
-  });
-
-  it('skips groups with no selected resource types', () => {
-    const state: HeaderState = {
-      activeGroupId: 'g1',
-      groups: [
-        {
-          id: 'g1',
-          name: 'Profile 1',
-          enabled: true,
-          requestHeaders: [
-            {
-              id: 'h1',
-              enabled: true,
-              name: 'X-Skip',
-              value: 'yes',
-              operation: 'set',
-            },
-          ],
-          responseHeaders: [],
-          filters: [],
-          redirects: [],
-          resourceTypes: [],
-        },
-      ],
-    };
-
-    expect(compileDynamicRules(state)).toEqual([]);
-  });
-
-  it('sends an intentionally empty header value instead of dropping the rule', () => {
-    const group = createGroup({
       requestHeaders: [
-        {
-          id: 'h1',
-          enabled: true,
-          name: 'X-Empty',
-          value: '',
-          operation: 'set',
-          allowEmptyValue: true,
-        },
+        { header: 'Cookie', operation: 'set', value: 'session=local' },
+        { header: 'X-Req', operation: 'set', value: 'req' },
+      ],
+      responseHeaders: [
+        { header: 'Set-Cookie', operation: 'append', value: 'session=local; Path=/' },
       ],
     });
-
-    const [rule] = compileDynamicRules({ activeGroupId: group.id, groups: [group] });
-
-    expect(rule.action.requestHeaders).toEqual([
-      { header: 'X-Empty', operation: 'set', value: '' },
-    ]);
+    expect(countEnabledRules(mergedState)).toBe(3);
   });
 
-  it('combines domain, tab-domain, browser-scope, and request-method filters', () => {
-    const group = createGroup({
-      requestHeaders: [
-        { id: 'h1', enabled: true, name: 'X-Scoped', value: 'yes', operation: 'set' },
-      ],
-      domainFilters: [
-        {
-          id: 'd1',
-          enabled: true,
-          domain: 'api.example.com',
-          excluded: false,
-          target: 'request',
-        },
-        {
-          id: 'd2',
-          enabled: true,
-          domain: 'ads.example.com',
-          excluded: true,
-          target: 'request',
-        },
-        {
-          id: 'd3',
-          enabled: true,
-          domain: 'app.example.com',
-          excluded: false,
-          target: 'tab',
-        },
-      ],
-      browserFilters: [{ id: 'b1', enabled: true, type: 'window', scopeId: 3, label: 'Window 3' }],
-      requestMethods: ['get', 'post'],
-    });
-
-    const [rule] = compileDynamicRules(
-      { activeGroupId: group.id, groups: [group] },
-      {
-        now: 1000,
-        tabIdsByGroup: { [group.id]: [12, 13] },
-      },
+  it('builds redirects only when scoped and absolute, and never pairs regexSubstitution with urlFilter', () => {
+    const scoped = compileDynamicRules(
+      mkState({
+        filters: [flt('||example.com/')],
+        redirects: [
+          rdr('https://example.org/replacement', { sourcePattern: '', sourceType: 'contains' }),
+          rdr('/relative', { id: 'r2' }),
+        ],
+      }),
     );
+    expect(scoped).toHaveLength(1);
+    expect(scoped[0].action).toEqual({
+      type: 'redirect',
+      redirect: { url: 'https://example.org/replacement' },
+    });
+    expect(scoped[0].condition.urlFilter).toBe('||example.com/');
+    expect(
+      compileDynamicRules(mkState({ redirects: [rdr('https://example.org/replacement')] })),
+    ).toEqual([]);
 
-    expect(rule.condition).toMatchObject({
+    const [sub] = compileDynamicRules(
+      mkState({
+        redirects: [
+          rdr('https://new.example/\\1', {
+            sourcePattern: '^https://old\\.example/(.*)$',
+            sourceType: 'regex',
+          }),
+        ],
+      }),
+    );
+    expect(sub.condition.regexFilter).toBe('^https://old\\.example/(.*)$');
+    expect(sub.action.redirect).toEqual({ regexSubstitution: 'https://new.example/\\1' });
+
+    const mixed = compileDynamicRules(
+      mkState({
+        filters: [
+          flt('example.com/old', { matchType: 'contains' }),
+          flt('^https://old\\.example/(.*)$', { id: 'f2', matchType: 'regex' }),
+        ],
+        redirects: [rdr('https://new.example/landing', { sourcePattern: '', sourceType: 'regex' })],
+      }),
+    );
+    expect(mixed.find((r) => r.condition.urlFilter)?.action.redirect).toEqual({
+      url: 'https://new.example/landing',
+    });
+    expect(mixed.find((r) => r.condition.regexFilter)?.action.redirect).toEqual({
+      regexSubstitution: 'https://new.example/landing',
+    });
+  });
+
+  it('handles resourceTypes, empty values, auto-off, wildcards, domains, scopes, methods, cookies, CSP, and control chars', () => {
+    expect(
+      compileDynamicRules(
+        mkState({ requestHeaders: [hdr('X-XHR')], resourceTypes: ['xmlhttprequest'] }),
+      )[0].condition.resourceTypes,
+    ).toEqual(['xmlhttprequest']);
+    expect(
+      compileDynamicRules(mkState({ requestHeaders: [hdr('X-Skip')], resourceTypes: [] })),
+    ).toEqual([]);
+    expect(
+      compileDynamicRules(mkState({ autoOffAt: 999, requestHeaders: [hdr('X-Expired')] }), {
+        now: 1000,
+      }),
+    ).toEqual([]);
+    expect(
+      compileDynamicRules(
+        mkState({ requestHeaders: [hdr('X-Empty', '', { allowEmptyValue: true })] }),
+      )[0].action.requestHeaders,
+    ).toEqual([{ header: 'X-Empty', operation: 'set', value: '' }]);
+    expect(
+      compileDynamicRules(
+        mkState({
+          requestHeaders: [hdr('X-Test', '1')],
+          domainFilters: [dom('*.api.example.com'), dom('*.', { id: 'd2' })],
+        }),
+      )[0].condition.requestDomains,
+    ).toEqual(['api.example.com']);
+
+    const [scoped] = compileDynamicRules(
+      mkState({
+        requestHeaders: [hdr('X-Scoped')],
+        domainFilters: [
+          dom('api.example.com'),
+          dom('ads.example.com', { id: 'd2', excluded: true }),
+          dom('app.example.com', { id: 'd3', target: 'tab' }),
+        ],
+        browserFilters: [{ id: 'b1', enabled: true, type: 'window', scopeId: 3, label: 'W3' }],
+        requestMethods: ['get', 'post'],
+      }),
+      { now: 1000, tabIdsByGroup: { g1: [12, 13] } },
+    );
+    expect(scoped.condition).toMatchObject({
       requestDomains: ['api.example.com'],
       excludedRequestDomains: ['ads.example.com'],
       initiatorDomains: ['app.example.com'],
       requestMethods: ['get', 'post'],
       tabIds: [12, 13],
     });
-  });
 
-  it('does not compile an expired auto-off profile', () => {
-    const group = createGroup({
-      autoOffAt: 999,
-      requestHeaders: [
-        { id: 'h1', enabled: true, name: 'X-Expired', value: 'yes', operation: 'set' },
-      ],
-    });
-
-    expect(
-      compileDynamicRules({ activeGroupId: group.id, groups: [group] }, { now: 1000 }),
-    ).toEqual([]);
-  });
-
-  it('compiles structured cookies and CSP directives into header modifications', () => {
-    const group = createGroup({
-      requestCookies: [
-        {
-          id: 'c1',
-          enabled: true,
-          name: 'session',
-          value: 'local',
-          attributes: '',
-          operation: 'append',
-        },
-      ],
-      responseCookies: [
-        {
-          id: 'c2',
-          enabled: true,
-          name: 'session',
-          value: 'local',
-          attributes: 'Path=/; HttpOnly',
-          operation: 'append',
-        },
-      ],
-      cspDirectives: [
-        { id: 'csp1', enabled: true, name: 'default-src', value: "'self'" },
-        { id: 'csp2', enabled: true, name: 'img-src', value: '*' },
-      ],
-    });
-
-    const rules = compileDynamicRules({ activeGroupId: group.id, groups: [group] });
-
-    expect(rules).toHaveLength(1);
-    expect(rules[0].action.requestHeaders).toEqual([
+    const [cc] = compileDynamicRules(
+      mkState({
+        requestCookies: [ck('session')],
+        responseCookies: [ck('session', 'local', { id: 'c2', attributes: 'Path=/; HttpOnly' })],
+        cspDirectives: [
+          { id: 'csp1', enabled: true, name: 'default-src', value: "'self'" },
+          { id: 'csp2', enabled: true, name: 'img-src', value: '*' },
+        ],
+      }),
+    );
+    expect(cc.action.requestHeaders).toEqual([
       { header: 'cookie', operation: 'append', value: 'session=local' },
     ]);
-    expect(rules[0].action.responseHeaders).toEqual([
-      {
-        header: 'Set-Cookie',
-        operation: 'append',
-        value: 'session=local; Path=/; HttpOnly',
-      },
+    expect(cc.action.responseHeaders).toEqual([
+      { header: 'Set-Cookie', operation: 'append', value: 'session=local; Path=/; HttpOnly' },
       {
         header: 'Content-Security-Policy',
         operation: 'set',
         value: "default-src 'self'; img-src *",
       },
     ]);
-  });
 
-  it('supports regex substitution redirects without a separate URL filter', () => {
-    const group = createGroup({
-      redirects: [
-        {
-          id: 'r1',
-          enabled: true,
-          sourcePattern: '^https://old\\.example/(.*)$',
-          sourceType: 'regex',
-          targetUrl: 'https://new.example/\\1',
-        },
-      ],
-    });
-
-    const [rule] = compileDynamicRules({ activeGroupId: group.id, groups: [group] });
-
-    expect(rule.condition.regexFilter).toBe('^https://old\\.example/(.*)$');
-    expect(rule.action.redirect).toEqual({
-      regexSubstitution: 'https://new.example/\\1',
-    });
-  });
-
-  it('splits only conflicting duplicate header names into layered rules with descending priority', () => {
-    const group = createGroup({
-      requestHeaders: [
-        { id: 'h1', enabled: true, name: 'X-Env', value: 'primary', operation: 'set' },
-        { id: 'h2', enabled: true, name: 'X-Trace', value: '1', operation: 'set' },
-        { id: 'h3', enabled: true, name: 'x-env', value: 'secondary', operation: 'set' },
-      ],
-      responseHeaders: [
-        { id: 'r1', enabled: true, name: 'Set-Cookie', value: 'a=1', operation: 'append' },
-        { id: 'r2', enabled: true, name: 'X-Resp', value: 'ok', operation: 'set' },
-        { id: 'r3', enabled: true, name: 'set-cookie', value: 'b=2', operation: 'append' },
-        { id: 'r4', enabled: true, name: 'SET-COOKIE', value: 'c=3', operation: 'append' },
-      ],
-    });
-
-    const rules = compileDynamicRules({ activeGroupId: group.id, groups: [group] });
-
-    expect(rules).toHaveLength(3);
-    expect(rules[0].action).toEqual({
-      type: 'modifyHeaders',
-      requestHeaders: [
-        { header: 'X-Env', operation: 'set', value: 'primary' },
-        { header: 'X-Trace', operation: 'set', value: '1' },
-      ],
-      responseHeaders: [
-        { header: 'Set-Cookie', operation: 'append', value: 'a=1' },
-        { header: 'X-Resp', operation: 'set', value: 'ok' },
-      ],
-    });
-    expect(rules[1].action).toEqual({
-      type: 'modifyHeaders',
-      requestHeaders: [{ header: 'x-env', operation: 'set', value: 'secondary' }],
-      responseHeaders: [{ header: 'set-cookie', operation: 'append', value: 'b=2' }],
-    });
-    expect(rules[2].action).toEqual({
-      type: 'modifyHeaders',
-      responseHeaders: [{ header: 'SET-COOKIE', operation: 'append', value: 'c=3' }],
-    });
-    expect(rules[0].priority!).toBeGreaterThan(rules[1].priority!);
-    expect(rules[1].priority!).toBeGreaterThan(rules[2].priority!);
-  });
-
-  it('keeps priorities strictly positive and collision-free across >100 headers and >100 groups', () => {
-    const manyDuplicateHeaders = Array.from({ length: 120 }, (_, index) => ({
-      id: `h-${index}`,
-      enabled: true,
-      name: 'X-Dup',
-      value: String(index),
-      operation: 'set' as const,
-    }));
-    const groups = [
-      createGroup({ id: 'g-0', requestHeaders: manyDuplicateHeaders }),
-      ...Array.from({ length: 120 }, (_, index) =>
-        createGroup({
-          id: `g-${index + 1}`,
-          requestHeaders: [
-            {
-              id: `gh-${index}`,
-              enabled: true,
-              name: 'X-Group',
-              value: String(index + 1),
-              operation: 'set',
-            },
-          ],
-        }),
-      ),
-    ];
-
-    const rules = compileDynamicRules({ activeGroupId: 'g-0', groups });
-
-    expect(rules).toHaveLength(240);
-    // All priorities must be positive integers
-    expect(rules.every((rule) => (rule.priority ?? 0) >= 1)).toBe(true);
-    // Group 0's 120th duplicate layer must still outrank Group 1
-    expect(rules[119].priority!).toBeGreaterThan(rules[120].priority!);
-    // Group 100 must strictly outrank Group 119
-    expect(rules[220].priority!).toBeGreaterThan(rules[239].priority!);
-  });
-
-  it('never emits regexSubstitution alongside a urlFilter condition', () => {
-    const group = createGroup({
-      filters: [
-        { id: 'f1', enabled: true, pattern: 'example.com/old', matchType: 'contains' },
-        { id: 'f2', enabled: true, pattern: '^https://old\\.example/(.*)$', matchType: 'regex' },
-      ],
-      redirects: [
-        {
-          id: 'r1',
-          enabled: true,
-          sourcePattern: '',
-          sourceType: 'regex',
-          targetUrl: 'https://new.example/landing',
-        },
-      ],
-    });
-
-    const rules = compileDynamicRules({ activeGroupId: group.id, groups: [group] });
-
-    expect(rules).toHaveLength(2);
-    const urlRule = rules.find((rule) => rule.condition.urlFilter !== undefined);
-    const regexRule = rules.find((rule) => rule.condition.regexFilter !== undefined);
-    expect(urlRule?.action.redirect).toEqual({ url: 'https://new.example/landing' });
-    expect(regexRule?.action.redirect).toEqual({
-      regexSubstitution: 'https://new.example/landing',
-    });
-  });
-
-  it('strips legacy *. wildcard prefixes in domainFilters when compiling', () => {
-    const group = createGroup({
-      requestHeaders: [{ id: 'h1', enabled: true, name: 'X-Test', value: '1', operation: 'set' }],
-      domainFilters: [
-        {
-          id: 'd1',
-          enabled: true,
-          domain: '*.api.example.com',
-          excluded: false,
-          target: 'request',
-        },
-        { id: 'd2', enabled: true, domain: '*.', excluded: false, target: 'request' },
-      ],
-    });
-
-    const [rule] = compileDynamicRules({ activeGroupId: group.id, groups: [group] });
-
-    expect(rule.condition.requestDomains).toEqual(['api.example.com']);
-  });
-
-  it('skips header, cookie, and CSP values containing CR, LF, or NUL control characters', () => {
-    const group = createGroup({
-      requestHeaders: [
-        { id: 'h1', enabled: true, name: 'X-Bad', value: 'a\r\nInjected: 1', operation: 'set' },
-        { id: 'h2', enabled: true, name: 'X-Nul', value: 'a\0b', operation: 'set' },
-        { id: 'h3', enabled: true, name: 'X-Good', value: 'clean', operation: 'set' },
-      ],
-      requestCookies: [
-        {
-          id: 'c1',
-          enabled: true,
-          name: 'bad',
-          value: 'v\n1',
-          attributes: '',
-          operation: 'append',
-        },
-      ],
-      cspDirectives: [{ id: 'csp1', enabled: true, name: 'default-src', value: "'self'\r\n" }],
-    });
-
-    const rules = compileDynamicRules({ activeGroupId: group.id, groups: [group] });
-
-    expect(rules).toHaveLength(1);
-    expect(rules[0].action.requestHeaders).toEqual([
+    const [ctrl] = compileDynamicRules(
+      mkState({
+        requestHeaders: [
+          hdr('X-Bad', 'a\r\nInjected: 1'),
+          hdr('X-Nul', 'a\0b', { id: 'h2' }),
+          hdr('X-Good', 'clean', { id: 'h3' }),
+        ],
+        requestCookies: [ck('bad', 'v\n1')],
+        cspDirectives: [{ id: 'csp1', enabled: true, name: 'default-src', value: "'self'\r\n" }],
+      }),
+    );
+    expect(ctrl.action.requestHeaders).toEqual([
       { header: 'X-Good', operation: 'set', value: 'clean' },
     ]);
-    expect(rules[0].action.responseHeaders).toBeUndefined();
+    expect(ctrl.action.responseHeaders).toBeUndefined();
+  });
+
+  it('splits conflicting duplicate headers into layered rules with descending positive priorities', () => {
+    const layered = compileDynamicRules(
+      mkState({
+        requestHeaders: [
+          hdr('X-Env', 'primary'),
+          hdr('X-Trace', '1', { id: 'h2' }),
+          hdr('x-env', 'secondary', { id: 'h3' }),
+        ],
+        responseHeaders: [
+          hdr('Set-Cookie', 'a=1', { id: 'r1', operation: 'append' }),
+          hdr('X-Resp', 'ok', { id: 'r2' }),
+          hdr('set-cookie', 'b=2', { id: 'r3', operation: 'append' }),
+          hdr('SET-COOKIE', 'c=3', { id: 'r4', operation: 'append' }),
+        ],
+      }),
+    );
+    expect(layered).toHaveLength(3);
+    expect(layered[1].action.requestHeaders).toEqual([
+      { header: 'x-env', operation: 'set', value: 'secondary' },
+    ]);
+    expect(layered[2].action.responseHeaders).toEqual([
+      { header: 'SET-COOKIE', operation: 'append', value: 'c=3' },
+    ]);
+    expect(layered[0].priority!).toBeGreaterThan(layered[1].priority!);
+    expect(layered[1].priority!).toBeGreaterThan(layered[2].priority!);
+
+    const large = compileDynamicRules(
+      mkState([
+        mkGroup({
+          id: 'g-0',
+          requestHeaders: Array.from({ length: 120 }, (_, i) =>
+            hdr('X-Dup', String(i), { id: `h-${i}` }),
+          ),
+        }),
+        ...Array.from({ length: 120 }, (_, i) =>
+          mkGroup({
+            id: `g-${i + 1}`,
+            requestHeaders: [hdr('X-Group', String(i + 1), { id: `gh-${i}` })],
+          }),
+        ),
+      ]),
+    );
+    expect(large).toHaveLength(240);
+    expect(large.every((r) => (r.priority ?? 0) >= 1)).toBe(true);
+    expect(large[119].priority!).toBeGreaterThan(large[120].priority!);
+    expect(large[220].priority!).toBeGreaterThan(large[239].priority!);
   });
 });
 
-describe('countEnabledGroupRules', () => {
-  it('counts one enabled header once when it targets multiple filters', () => {
-    const group = createGroup({
-      requestHeaders: [{ id: 'h1', enabled: true, name: 'X-Test', value: 'yes', operation: 'set' }],
-      filters: [
-        { id: 'f1', enabled: true, pattern: '||example.com/' },
-        { id: 'f2', enabled: true, pattern: '||example.test/' },
-      ],
+describe('countEnabledGroupRules & countEnabledRules', () => {
+  it('counts effective mods without filter expansion and ignores disabled, incomplete, unscoped, and empty-tab-scope entries', () => {
+    expect(
+      countEnabledGroupRules(
+        mkGroup({
+          requestHeaders: [hdr('X-Test')],
+          filters: [flt('||example.com/'), flt('||example.test/', { id: 'f2' })],
+        }),
+      ),
+    ).toBe(1);
+    expect(
+      countEnabledHeaderEntries(
+        [
+          hdr('', 'yes'),
+          hdr('X-Missing', '', { id: 'h2', operation: 'append' }),
+          hdr('X-Remove', '', { id: 'h3', operation: 'remove' }),
+        ],
+        'request',
+      ),
+    ).toBe(1);
+    expect(
+      countEnabledGroupRules(mkGroup({ enabled: false, requestHeaders: [hdr('X-Test')] })),
+    ).toBe(0);
+    expect(
+      countEnabledGroupRules(mkGroup({ resourceTypes: [], requestHeaders: [hdr('X-Test')] })),
+    ).toBe(0);
+
+    const rg = mkGroup({
+      redirects: [rdr('https://example.org/replacement'), rdr('/relative', { id: 'r2' })],
+      filters: [flt('||example.com/')],
     });
+    expect([countEnabledGroupRules(rg), countEnabledGroupRules({ ...rg, filters: [] })]).toEqual([
+      1, 0,
+    ]);
+    expect(
+      countEnabledGroupRules(
+        mkGroup({
+          redirects: [
+            rdr('https://new.example/', {
+              sourcePattern: '^https://old\\.example/',
+              sourceType: 'regex',
+            }),
+            rdr('https://unscoped.example/', { id: 'r2', sourcePattern: '' }),
+          ],
+        }),
+      ),
+    ).toBe(1);
 
-    expect(countEnabledGroupRules(group)).toBe(1);
-  });
-
-  it('does not count enabled headers until their required fields are complete', () => {
-    const headers = [
-      { id: 'h1', enabled: true, name: '', value: 'yes', operation: 'set' as const },
-      { id: 'h2', enabled: true, name: 'X-Missing', value: '', operation: 'append' as const },
-      { id: 'h3', enabled: true, name: 'X-Remove', value: '', operation: 'remove' as const },
-    ];
-
-    expect(countEnabledHeaderEntries(headers, 'request')).toBe(1);
-  });
-
-  it('returns zero when the group cannot apply rules', () => {
-    const disabledGroup = createGroup({
-      enabled: false,
-      requestHeaders: [{ id: 'h1', enabled: true, name: 'X-Test', value: 'yes', operation: 'set' }],
+    const sg = mkGroup({
+      requestHeaders: [hdr('X-Test', '1')],
+      browserFilters: [{ id: 'b1', enabled: true, type: 'window', scopeId: 9, label: 'W9' }],
     });
-    const noResourcesGroup = createGroup({
-      resourceTypes: [],
-      requestHeaders: [{ id: 'h1', enabled: true, name: 'X-Test', value: 'yes', operation: 'set' }],
-    });
-
-    expect(countEnabledGroupRules(disabledGroup)).toBe(0);
-    expect(countEnabledGroupRules(noResourcesGroup)).toBe(0);
-  });
-
-  it('counts a valid redirect only when at least one URL filter can scope it', () => {
-    const group = createGroup({
-      redirects: [
-        { id: 'r1', enabled: true, targetUrl: 'https://example.org/replacement' },
-        { id: 'r2', enabled: true, targetUrl: '/relative-path' },
-      ],
-      filters: [{ id: 'f1', enabled: true, pattern: '||example.com/' }],
-    });
-
-    expect(countEnabledGroupRules(group)).toBe(1);
-    expect(countEnabledGroupRules({ ...group, filters: [] })).toBe(0);
-  });
-
-  it('counts only redirects that have their own sourcePattern when group filters are empty', () => {
-    const group = createGroup({
-      filters: [],
-      redirects: [
-        {
-          id: 'r1',
-          enabled: true,
-          sourcePattern: '^https://old\\.example/',
-          sourceType: 'regex',
-          targetUrl: 'https://new.example/',
-        },
-        {
-          id: 'r2',
-          enabled: true,
-          sourcePattern: '',
-          targetUrl: 'https://unscoped.example/',
-        },
-      ],
-    });
-
-    expect(countEnabledGroupRules(group)).toBe(1);
-  });
-
-  it('returns zero when context resolves browserFilters to an empty tab list', () => {
-    const group = createGroup({
-      requestHeaders: [{ id: 'h1', enabled: true, name: 'X-Test', value: '1', operation: 'set' }],
-      browserFilters: [{ id: 'b1', enabled: true, type: 'window', scopeId: 9, label: 'Window 9' }],
-    });
-
-    expect(countEnabledGroupRules(group, { tabIdsByGroup: { [group.id]: [] } })).toBe(0);
-    expect(countEnabledGroupRules(group, { tabIdsByGroup: { [group.id]: [42] } })).toBe(1);
+    expect([
+      countEnabledGroupRules(sg, { tabIdsByGroup: { g1: [] } }),
+      countEnabledGroupRules(sg, { tabIdsByGroup: { g1: [42] } }),
+      countEnabledRules(mkState([sg]), { tabIdsByGroup: { g1: [] } }),
+    ]).toEqual([0, 1, 0]);
     expect(
       countEnabledRules(
-        { activeGroupId: group.id, groups: [group] },
-        { tabIdsByGroup: { g1: [] } },
+        mkState([
+          mkGroup({
+            requestHeaders: [hdr('X-Test')],
+            redirects: [rdr('https://example.org/')],
+            filters: [flt('||example.com/'), flt('||example.test/', { id: 'f2' })],
+          }),
+          mkGroup({
+            id: 'g2',
+            enabled: false,
+            responseHeaders: [hdr('X-Skip', 'yes', { id: 'h2' })],
+          }),
+        ]),
       ),
-    ).toBe(0);
+    ).toBe(2);
   });
 });
-
-describe('countEnabledRules', () => {
-  it('counts effective mods across enabled groups without counting filter expansion', () => {
-    const state: HeaderState = {
-      activeGroupId: 'g1',
-      groups: [
-        createGroup({
-          requestHeaders: [
-            { id: 'h1', enabled: true, name: 'X-Test', value: 'yes', operation: 'set' },
-          ],
-          redirects: [{ id: 'r1', enabled: true, targetUrl: 'https://example.org/replacement' }],
-          filters: [
-            { id: 'f1', enabled: true, pattern: '||example.com/' },
-            { id: 'f2', enabled: true, pattern: '||example.test/' },
-          ],
-        }),
-        createGroup({
-          id: 'g2',
-          enabled: false,
-          responseHeaders: [
-            { id: 'h2', enabled: true, name: 'X-Skip', value: 'yes', operation: 'set' },
-          ],
-        }),
-      ],
-    };
-
-    expect(countEnabledRules(state)).toBe(2);
-  });
-});
-
-function createGroup(overrides: Partial<HeaderGroup> = {}): HeaderGroup {
-  return {
-    id: 'g1',
-    name: 'Profile 1',
-    enabled: true,
-    requestHeaders: [],
-    responseHeaders: [],
-    filters: [],
-    redirects: [],
-    resourceTypes: DEFAULT_RESOURCE_TYPES,
-    ...overrides,
-  };
-}

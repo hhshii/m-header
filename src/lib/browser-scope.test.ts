@@ -1,86 +1,79 @@
 import { describe, expect, it, vi } from 'vitest';
-import { hasDynamicBrowserScope, resolveTabIdsByGroup } from './browser-scope';
-import { DEFAULT_RESOURCE_TYPES } from './resource-types';
-import type { HeaderState } from './types';
+import { hasDynamicBrowserScope, hostToUrlRegex, resolveTabIdsByGroup } from './browser-scope';
+import { mkGroup, mkState } from './test-helpers';
+import type { BrowserScopeFilter } from './types';
 
-describe('resolveTabIdsByGroup', () => {
-  it('combines direct tabs with current window and tab-group membership', async () => {
-    const queryTabs = vi.fn(async (query: chrome.tabs.QueryInfo) => {
-      if (query.windowId === 7) return [{ id: 11 }, { id: 12 }];
-      if (query.groupId === 3) return [{ id: 12 }, { id: 13 }];
-      return [];
+describe('resolveTabIdsByGroup & hasDynamicBrowserScope', () => {
+  it('combines direct tabs with window and tab-group membership and handles empty scopes', async () => {
+    const queryTabs = vi.fn(async (q: chrome.tabs.QueryInfo) =>
+      q.windowId === 7 ? [{ id: 11 }, { id: 12 }] : q.groupId === 3 ? [{ id: 12 }, { id: 13 }] : [],
+    );
+    const state = mkState({
+      browserFilters: [
+        { id: 'b1', enabled: true, type: 'tab', scopeId: 10, label: 'Tab 10' },
+        { id: 'b2', enabled: true, type: 'window', scopeId: 7, label: 'Window 7' },
+        { id: 'b3', enabled: true, type: 'tab-group', scopeId: 3, label: 'Group 3' },
+      ],
     });
-    const state = createState([
-      { id: 'b1', enabled: true, type: 'tab', scopeId: 10, label: 'Tab 10' },
-      { id: 'b2', enabled: true, type: 'window', scopeId: 7, label: 'Window 7' },
-      { id: 'b3', enabled: true, type: 'tab-group', scopeId: 3, label: 'Group 3' },
-    ]);
+    await expect(resolveTabIdsByGroup(state, queryTabs)).resolves.toEqual({ g1: [10, 11, 12, 13] });
 
-    await expect(resolveTabIdsByGroup(state, queryTabs)).resolves.toEqual({
-      g1: [10, 11, 12, 13],
+    const closed = mkState({
+      browserFilters: [{ id: 'b1', enabled: true, type: 'window', scopeId: 7, label: 'Closed' }],
     });
-  });
-
-  it('returns an empty scope when matching tabs no longer exist', async () => {
-    const state = createState([
-      { id: 'b1', enabled: true, type: 'window', scopeId: 7, label: 'Closed window' },
-    ]);
-
-    await expect(resolveTabIdsByGroup(state, vi.fn().mockResolvedValue([]))).resolves.toEqual({
+    await expect(resolveTabIdsByGroup(closed, vi.fn().mockResolvedValue([]))).resolves.toEqual({
       g1: [],
     });
   });
-});
 
-describe('hasDynamicBrowserScope', () => {
-  it('returns true only when an enabled group has an enabled window or tab-group filter', () => {
-    expect(hasDynamicBrowserScope(createState([]))).toBe(false);
-    expect(
-      hasDynamicBrowserScope(
-        createState([{ id: 'b1', enabled: true, type: 'tab', scopeId: 10, label: 'Tab 10' }]),
-      ),
-    ).toBe(false);
-    expect(
-      hasDynamicBrowserScope(
-        createState([{ id: 'b1', enabled: false, type: 'window', scopeId: 7, label: 'Window 7' }]),
-      ),
-    ).toBe(false);
-    expect(
-      hasDynamicBrowserScope(
-        createState([{ id: 'b1', enabled: true, type: 'window', scopeId: 7, label: 'Window 7' }]),
-      ),
-    ).toBe(true);
-    expect(
-      hasDynamicBrowserScope(
-        createState([{ id: 'b1', enabled: true, type: 'tab-group', scopeId: 3, label: 'Group 3' }]),
-      ),
-    ).toBe(true);
-
-    const disabledGroup = createState([
-      { id: 'b1', enabled: true, type: 'tab-group', scopeId: 3, label: 'Group 3' },
-    ]);
-    disabledGroup.groups[0].enabled = false;
-    expect(hasDynamicBrowserScope(disabledGroup)).toBe(false);
+  it.each<[string, boolean, BrowserScopeFilter[], boolean]>([
+    ['none', true, [], false],
+    ['tab only', true, [{ id: 'b1', enabled: true, type: 'tab', scopeId: 10, label: 'T' }], false],
+    [
+      'disabled window',
+      true,
+      [{ id: 'b1', enabled: false, type: 'window', scopeId: 7, label: 'W' }],
+      false,
+    ],
+    [
+      'enabled window',
+      true,
+      [{ id: 'b1', enabled: true, type: 'window', scopeId: 7, label: 'W' }],
+      true,
+    ],
+    [
+      'enabled tab-group',
+      true,
+      [{ id: 'b1', enabled: true, type: 'tab-group', scopeId: 3, label: 'G' }],
+      true,
+    ],
+    [
+      'disabled group',
+      false,
+      [{ id: 'b1', enabled: true, type: 'tab-group', scopeId: 3, label: 'G' }],
+      false,
+    ],
+  ])('hasDynamicBrowserScope (%s) -> %s', (_label, enabled, browserFilters, expected) => {
+    expect(hasDynamicBrowserScope(mkState([mkGroup({ enabled, browserFilters })]))).toBe(expected);
   });
 });
 
-function createState(
-  browserFilters: NonNullable<HeaderState['groups'][number]['browserFilters']>,
-): HeaderState {
-  return {
-    activeGroupId: 'g1',
-    groups: [
-      {
-        id: 'g1',
-        name: 'Profile 1',
-        enabled: true,
-        requestHeaders: [],
-        responseHeaders: [],
-        filters: [],
-        browserFilters,
-        redirects: [],
-        resourceTypes: DEFAULT_RESOURCE_TYPES,
-      },
-    ],
-  };
-}
+describe('hostToUrlRegex', () => {
+  it.each([
+    ['docs.example.com', '^https?://(?:[^/]+\\.)?docs\\.example\\.com(?::[0-9]+)?(?:/|$)'],
+    [' .Example.COM. ', '^https?://(?:[^/]+\\.)?example\\.com(?::[0-9]+)?(?:/|$)'],
+    ['', ''],
+    ['[::1]', '^https?://\\[::1\\](?::[0-9]+)?(?:/|$)'],
+    ['::1', '^https?://\\[::1\\](?::[0-9]+)?(?:/|$)'],
+    ['[2001:DB8::1]', '^https?://\\[2001:db8::1\\](?::[0-9]+)?(?:/|$)'],
+    ['[]', ''],
+  ])('hostToUrlRegex(%j)', (input, expected) => {
+    expect(hostToUrlRegex(input)).toBe(expected);
+  });
+
+  it('matches IPv6 loopback accurately', () => {
+    const rx = new RegExp(hostToUrlRegex('[::1]'));
+    expect(rx.test('http://[::1]:3000/api')).toBe(true);
+    expect(rx.test('https://[::1]')).toBe(true);
+    expect(rx.test('http://[::12]/')).toBe(false);
+  });
+});
