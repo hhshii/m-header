@@ -7,9 +7,11 @@
   import CircleAlertIcon from '@lucide/svelte/icons/circle-alert';
   import Clock3Icon from '@lucide/svelte/icons/clock-3';
   import CloudIcon from '@lucide/svelte/icons/cloud';
+  import CodeIcon from '@lucide/svelte/icons/code';
   import CookieIcon from '@lucide/svelte/icons/cookie';
   import CopyIcon from '@lucide/svelte/icons/copy';
   import CrosshairIcon from '@lucide/svelte/icons/crosshair';
+  import DownloadIcon from '@lucide/svelte/icons/download';
   import EllipsisIcon from '@lucide/svelte/icons/ellipsis';
   import FileCodeIcon from '@lucide/svelte/icons/file-code';
   import FolderIcon from '@lucide/svelte/icons/folder';
@@ -33,6 +35,7 @@
   import SunIcon from '@lucide/svelte/icons/sun';
   import Trash2Icon from '@lucide/svelte/icons/trash-2';
   import Undo2Icon from '@lucide/svelte/icons/undo-2';
+  import UploadIcon from '@lucide/svelte/icons/upload';
   import XIcon from '@lucide/svelte/icons/x';
   import { onMount, tick } from 'svelte';
   import * as ContextMenu from '@/components/ui/context-menu/index.js';
@@ -88,11 +91,13 @@
   import RuleSection from './RuleSection.svelte';
   import RuleTables from './RuleTables.svelte';
   import WorkspaceFooter from './WorkspaceFooter.svelte';
+  import WorkspaceTransferDialog from './WorkspaceTransferDialog.svelte';
 
   let { surface }: { surface: 'popup' | 'options' } = $props();
   const session = new EditorSession();
   let pickerTrigger = $state<HTMLElement | null>(null);
   let moreOpen = $state(false);
+  let workspaceMenuTrigger = $state<HTMLButtonElement | null>(null);
   let workspaceScroll = $state<HTMLDivElement>();
   let profileChangeGeneration = 0;
   let themePreference = $state<ThemePreference>(getCachedThemePreference());
@@ -635,6 +640,11 @@
     }
   }
 
+  function restoreWorkspaceMenuFocus(event: Event) {
+    event.preventDefault();
+    void tick().then(() => workspaceMenuTrigger?.focus({ preventScroll: true }));
+  }
+
   function saveStatusLabel(): string {
     if (session.saveState === 'saving') return 'Saving...';
     if (session.saveState === 'error') return 'Save failed';
@@ -876,14 +886,27 @@
         {/if}
 
         <DropdownMenu.Root bind:open={moreOpen}>
-          <DropdownMenu.Trigger>
+          <DropdownMenu.Trigger bind:ref={workspaceMenuTrigger}>
             {#snippet child({ props })}
-              <Button {...props} kind="ghost" icon ariaLabel="Profile and workspace settings">
+              <Button
+                {...props}
+                kind="ghost"
+                icon
+                ariaLabel="Profile and workspace actions"
+                title="Profile and workspace actions"
+                dataTestid="workspace-menu"
+              >
                 <EllipsisIcon size={16} />
               </Button>
             {/snippet}
           </DropdownMenu.Trigger>
-          <DropdownMenu.Content class="profile-menu" align="end">
+          <DropdownMenu.Content
+            class="profile-menu workspace-menu"
+            align="end"
+            onCloseAutoFocus={(event) => {
+              if (session.transferMode !== 'idle') event.preventDefault();
+            }}
+          >
             <DropdownMenu.Group>
               <DropdownMenu.Item onSelect={() => duplicateProfile()}>
                 <CopyIcon size={14} />
@@ -896,6 +919,24 @@
               >
                 <Trash2Icon size={14} />
                 Delete profile
+              </DropdownMenu.Item>
+            </DropdownMenu.Group>
+            <DropdownMenu.Separator />
+            <DropdownMenu.Group>
+              <DropdownMenu.Item data-testid="local-import" onSelect={() => session.openImport()}>
+                <UploadIcon size={14} />
+                Import profiles
+              </DropdownMenu.Item>
+              <DropdownMenu.Item data-testid="local-export" onSelect={() => session.openExport()}>
+                <DownloadIcon size={14} />
+                Export profiles
+              </DropdownMenu.Item>
+              <DropdownMenu.Item
+                data-testid="inspect-compiled-rules"
+                onSelect={() => session.inspectRules()}
+              >
+                <CodeIcon size={14} />
+                Inspect compiled rules
               </DropdownMenu.Item>
             </DropdownMenu.Group>
             <DropdownMenu.Separator />
@@ -1398,7 +1439,7 @@
         </div>
 
         <WorkspaceFooter
-          {session}
+          tabMatch={surface === 'popup' ? session.tabMatch : undefined}
           onmod={() => openPicker('mods')}
           onfilter={() => openPicker('filters')}
         />
@@ -1414,5 +1455,8 @@
       {mods}
       {filters}
     />
+  {/if}
+  {#if session.transferMode !== 'idle'}
+    <WorkspaceTransferDialog {session} onCloseAutoFocus={restoreWorkspaceMenuFocus} />
   {/if}
 </div>
