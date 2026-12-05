@@ -23,11 +23,10 @@ export type ActiveTabInfo = {
   groupId?: number;
 };
 
-export type TabMatchSummary = {
-  hostname: string;
-  matchingGroups: HeaderGroup[];
-  matchingRuleCount: number;
-};
+export type TabMatchSummary =
+  | { kind: 'unavailable' | 'paused' | 'no-rules' }
+  | { kind: 'unmatched'; hostname: string }
+  | { kind: 'matched'; hostname: string; profileNames: string[] };
 
 export function pluralize(count: number, singular: string, plural = `${singular}s`): string {
   return `${count} ${count === 1 ? singular : plural}`;
@@ -234,22 +233,27 @@ export function downloadJson(text: string): void {
 
 export function evaluateTabMatch(
   state: HeaderState,
-  tab: ActiveTabInfo,
+  tab: ActiveTabInfo | null,
   now = Date.now(),
 ): TabMatchSummary {
-  const host = tab.hostname.trim().toLowerCase();
-  const matchingGroups: HeaderGroup[] = [];
-  let matchingRuleCount = 0;
-
-  for (const group of state.groups) {
-    const ruleCount = countEnabledGroupRules(group, now);
-    if (ruleCount === 0) continue;
-    if (!groupMatchesTab(group, tab, host)) continue;
-    matchingGroups.push(group);
-    matchingRuleCount += ruleCount;
+  if (!tab) return { kind: 'unavailable' };
+  if (state.groups.length > 0 && state.groups.every((group) => !group.enabled)) {
+    return { kind: 'paused' };
   }
 
-  return { hostname: host, matchingGroups, matchingRuleCount };
+  const hostname = tab.hostname.trim().toLowerCase();
+  const profileNames: string[] = [];
+  let hasEnabledRules = false;
+
+  for (const group of state.groups) {
+    if (countEnabledGroupRules(group, now) === 0) continue;
+    hasEnabledRules = true;
+    if (groupMatchesTab(group, tab, hostname)) profileNames.push(group.name);
+  }
+
+  if (!hasEnabledRules) return { kind: 'no-rules' };
+  if (profileNames.length === 0) return { kind: 'unmatched', hostname };
+  return { kind: 'matched', hostname, profileNames };
 }
 
 function groupMatchesTab(group: HeaderGroup, tab: ActiveTabInfo, host: string): boolean {

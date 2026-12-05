@@ -117,8 +117,7 @@ export class EditorSession {
     return new Map(this.issueList.map((issue) => [issue.itemId, issue.message]));
   }
 
-  get tabMatch(): TabMatchSummary | null {
-    if (!this.currentTab) return null;
+  get tabMatch(): TabMatchSummary {
     return evaluateTabMatch(this.state, this.currentTab, this.clockNow);
   }
 

@@ -1146,63 +1146,41 @@ body.options-body {
 
 .quick-actions {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
 }
 
-.quick-actions .ui-button {
+.quick-actions > .ui-button {
   height: 30px;
+  flex: none;
   padding: 0 10px;
   font-size: 12px;
 }
 
-.quick-spacer {
-  flex: 1;
-}
-
 .tab-match-indicator {
-  display: inline-flex;
-  max-width: 190px;
+  display: flex;
+  min-width: 0;
   align-items: center;
   gap: 6px;
-  padding: 3px 8px;
-  border: 1px solid hsl(var(--border-subtle));
-  border-radius: 999px;
-  background: hsl(var(--surface-section));
+  margin-inline-start: auto;
   color: hsl(var(--text-secondary));
   font-size: 11px;
-  font-weight: 500;
-}
-
-.tab-match-indicator.is-active {
-  border-color: hsl(var(--success) / 0.45);
-  background: hsl(var(--success) / 0.12);
-  color: hsl(var(--success));
-}
-
-.tab-match-dot {
-  width: 6px;
-  height: 6px;
-  flex: none;
-  border-radius: 999px;
-  background: currentColor;
-}
-
-.tab-match-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-@container workspace (max-width: 470px) {
-  .quick-actions .button-label {
-    display: none;
-  }
+.tab-match-label {
+  flex: none;
+  font-weight: 500;
+}
 
-  .tab-match-indicator {
-    max-width: 140px;
-  }
+.tab-match-indicator.is-matched .tab-match-label {
+  color: hsl(var(--success));
+}
+
+.tab-match-host {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Dialogs & Menus */
@@ -1216,6 +1194,10 @@ body.options-body {
   min-height: 30px;
   font-size: 12px;
   gap: 8px;
+}
+
+.workspace-menu {
+  max-height: var(--bits-dropdown-menu-content-available-height);
 }
 
 .configuration-dialog {

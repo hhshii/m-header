@@ -210,18 +210,30 @@ describe('Svelte editor utilities', () => {
       ],
     };
 
-    const result = evaluateTabMatch(
-      { activeGroupId: matched.id, groups: [matched, excluded, wrongTab] },
-      {
-        url: 'https://api.example.com/v1/users',
-        hostname: 'api.example.com',
-        tabId: 42,
-        windowId: 1,
-      },
-    );
+    const tab = {
+      url: 'https://api.example.com/v1/users',
+      hostname: 'api.example.com',
+      tabId: 42,
+      windowId: 1,
+    };
 
-    expect(result.hostname).toBe('api.example.com');
-    expect(result.matchingGroups.map((group) => group.id)).toEqual(['matched']);
-    expect(result.matchingRuleCount).toBe(1);
+    expect(
+      evaluateTabMatch({ activeGroupId: matched.id, groups: [matched, excluded, wrongTab] }, tab),
+    ).toEqual({ kind: 'matched', hostname: tab.hostname, profileNames: [matched.name] });
+    expect(
+      evaluateTabMatch({ activeGroupId: excluded.id, groups: [excluded, wrongTab] }, tab),
+    ).toEqual({ kind: 'unmatched', hostname: tab.hostname });
+  });
+
+  it('distinguishes paused profiles, missing rules, and an unavailable web page', () => {
+    const profile = createGroup(1);
+    const state = { activeGroupId: profile.id, groups: [profile] };
+    const tab = { url: 'https://example.com/', hostname: 'example.com' };
+
+    expect(evaluateTabMatch(setAllGroupsEnabled(state, false), tab)).toEqual({
+      kind: 'paused',
+    });
+    expect(evaluateTabMatch(state, tab)).toEqual({ kind: 'no-rules' });
+    expect(evaluateTabMatch(state, null)).toEqual({ kind: 'unavailable' });
   });
 });
