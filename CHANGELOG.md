@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.4](https://github.com/hhshii/m-header/compare/v0.5.3...v0.5.4) (2026-12-12)
+
+
+### Bug Fixes
+
+* prevent lost profile edits, duplicate cookies and incorrect redirects ([#12](https://github.com/hhshii/m-header/issues/12)) ([e526e10](https://github.com/hhshii/m-header/commit/e526e10c004d4b8eede848b9b4c8179de4178eb7))
+
 ## [0.5.3](https://github.com/hhshii/m-header/compare/v0.5.2...v0.5.3) (2026-12-05)
 
 
