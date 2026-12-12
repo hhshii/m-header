@@ -43,11 +43,70 @@ export type HeaderDraft = { sourceId?: string; state: HeaderState };
 const EMPTY_SYNC: SyncSnap = { stored: undefined, complete: false, chunks: {} };
 const hasSyncGet = () =>
   typeof chrome !== 'undefined' && typeof chrome.storage?.sync?.get === 'function';
-const isPos = (v: unknown) => Number.isFinite(Number(v)) && Number(v) > 0;
-const isStateLike = (v: unknown): v is HeaderState =>
-  Boolean(
-    v && Array.isArray((v as Partial<HeaderState>).groups) && (v as HeaderState).groups.length,
-  );
+const isRecord = (v: unknown): v is Record<string, unknown> =>
+  typeof v === 'object' && v !== null && !Array.isArray(v);
+const isPos = (v: unknown) =>
+  (typeof v === 'number' || typeof v === 'string') && Number.isFinite(Number(v)) && Number(v) > 0;
+const methods = new Set<string>(REQUEST_METHODS);
+const rowFields = [
+  'headers',
+  'requestHeaders',
+  'responseHeaders',
+  'filters',
+  'domainFilters',
+  'browserFilters',
+  'requestCookies',
+  'responseCookies',
+  'cspDirectives',
+  'redirects',
+];
+
+function isProfile(g: unknown): boolean {
+  if (!isRecord(g) || !(g.id || g.name || rowFields.some((key) => key in g))) return false;
+  if (g.enabled !== undefined && typeof g.enabled !== 'boolean') return false;
+  for (const key of rowFields) {
+    const rows = g[key];
+    if (rows === undefined) continue;
+    if (!Array.isArray(rows) || !rows.every(isRecord)) return false;
+    for (const row of rows) {
+      if (row.enabled !== undefined && typeof row.enabled !== 'boolean') return false;
+      if (
+        key === 'domainFilters' &&
+        row.excluded !== undefined &&
+        typeof row.excluded !== 'boolean'
+      )
+        return false;
+      if (
+        key === 'redirects' &&
+        row.sourcePattern !== undefined &&
+        typeof row.sourcePattern !== 'string'
+      )
+        return false;
+    }
+  }
+  if (
+    Array.isArray(g.browserFilters) &&
+    !g.browserFilters.every(
+      (f) =>
+        (f.type === 'tab' || f.type === 'tab-group' || f.type === 'window') &&
+        isPos(f.scopeId) &&
+        Number.isSafeInteger(Number(f.scopeId)),
+    )
+  )
+    return false;
+  if (
+    g.requestMethods !== undefined &&
+    (!Array.isArray(g.requestMethods) ||
+      (g.requestMethods.length && !g.requestMethods.some((m) => methods.has(m))))
+  )
+    return false;
+  return g.resourceTypes === undefined || Array.isArray(g.resourceTypes);
+}
+
+const isStateLike = (
+  v: unknown,
+): v is { groups: Record<string, unknown>[]; syncEnabled?: unknown } =>
+  isRecord(v) && Array.isArray(v.groups) && v.groups.length > 0 && v.groups.every(isProfile);
 const chunkKeys = (n: number) => Array.from({ length: n }, (_, i) => getSyncChunkKey(i));
 const wrapStored = (state: HeaderState, sourceId?: string): StoredState => ({
   version: STORAGE_VERSION,
@@ -92,35 +151,45 @@ async function readLocal(key: string): Promise<unknown> {
   return chrome.storage.local.get ? (await chrome.storage.local.get(key))[key] : undefined;
 }
 
-const writeLocal = (key: string, value: unknown): Promise<void> =>
-  hasChromeStorage()
-    ? chrome.storage.local.set({ [key]: value })
-    : Promise.resolve(window.localStorage.setItem(key, JSON.stringify(value)));
+async function writeLocal(key: string, value: unknown): Promise<void> {
+  if (hasChromeStorage()) return chrome.storage.local.set({ [key]: value });
+  window.localStorage.setItem(key, JSON.stringify(value));
+}
 
 export async function loadHeaderState(): Promise<HeaderState> {
-  if (!hasChromeStorage()) {
-    const local = await readLocal(HEADER_STATE_STORAGE_KEY);
-    return local !== undefined ? normalizeHeaderState(local) : DEFAULT_STATE;
-  }
   const [local, synced] = await Promise.all([
-    chrome.storage.local.get(HEADER_STATE_STORAGE_KEY),
-    hasSyncGet() ? readSyncArea(chrome.storage.sync) : Promise.resolve(EMPTY_SYNC),
+    readLocal(HEADER_STATE_STORAGE_KEY),
+    hasSyncGet() ? readSyncArea(chrome.storage.sync).catch(() => EMPTY_SYNC) : EMPTY_SYNC,
   ]);
   const syncedVal = synced.complete ? synced.stored : synced.legacy;
-  if (syncedVal !== undefined) {
+  if (isStateLike(unwrapStored(syncedVal).state)) {
     const s = normalizeHeaderState(syncedVal);
     if (s.syncEnabled) return s;
   }
-  return local[HEADER_STATE_STORAGE_KEY]
-    ? normalizeHeaderState(local[HEADER_STATE_STORAGE_KEY])
-    : DEFAULT_STATE;
+  return normalizeHeaderState(local);
 }
 
 export async function loadHeaderDraft(): Promise<HeaderDraft | undefined> {
   const draft = unwrapStored(await readLocal(HEADER_DRAFT_STORAGE_KEY));
-  return isStateLike(draft.state)
-    ? { state: draft.state, ...(draft.sourceId ? { sourceId: draft.sourceId } : {}) }
-    : undefined;
+  if (!isStateLike(draft.state)) return undefined;
+  const state = normalizeHeaderState(draft.state);
+  // Preserve unfinished edits and optional fields absent from the editor's draft.
+  if (draft.state.syncEnabled === undefined) delete state.syncEnabled;
+  for (const [index, group] of state.groups.entries()) {
+    const original = draft.state.groups[index];
+    if (original.name === '') group.name = '';
+    for (const field of [
+      'domainFilters',
+      'browserFilters',
+      'requestMethods',
+      'requestCookies',
+      'responseCookies',
+      'cspDirectives',
+    ] as const) {
+      if (original[field] === undefined) delete group[field];
+    }
+  }
+  return { state, ...(draft.sourceId ? { sourceId: draft.sourceId } : {}) };
 }
 
 export const persistHeaderDraft = (
@@ -138,18 +207,27 @@ export async function persistCommittedHeaderState(
 
   const local = chrome.storage.local;
   const sync = chrome.storage.sync;
-  const [prevLocal, prevSynced] = await Promise.all([
-    local.get
-      ? local.get(HEADER_STATE_STORAGE_KEY).then((v) => v[HEADER_STATE_STORAGE_KEY])
-      : undefined,
-    hasSyncGet() ? readSyncArea(sync) : EMPTY_SYNC,
-  ]);
+  const prevLocal = await readLocal(HEADER_STATE_STORAGE_KEY);
+  const previous = unwrapStored(prevLocal).state;
+  const needsSync = norm.syncEnabled || (isRecord(previous) && previous.syncEnabled === true);
+  const prevSynced = hasSyncGet()
+    ? await readSyncArea(sync).catch((error) => {
+        if (needsSync) throw error;
+        return EMPTY_SYNC;
+      })
+    : EMPTY_SYNC;
   let writtenSync: string[] = [];
 
   try {
     if (norm.syncEnabled && sync) {
-      writtenSync = await writeChunkedSync(sync, stored, prevSynced, opts.sourceId);
-    } else if (sync?.remove) {
+      const { payload, stale } = prepareChunkedSync(stored, prevSynced);
+      await sync.set(payload);
+      writtenSync = Object.keys(payload);
+      if (stale.length && sync.remove) await sync.remove(stale);
+    } else if (
+      sync?.remove &&
+      (!hasSyncGet() || prevSynced.meta || prevSynced.legacy !== undefined)
+    ) {
       const rm = prevSynced.meta
         ? [
             HEADER_STATE_STORAGE_KEY,
@@ -164,7 +242,8 @@ export async function persistCommittedHeaderState(
     if (prevLocal !== undefined)
       await local.set({ [HEADER_STATE_STORAGE_KEY]: prevLocal }).catch(() => undefined);
     else if (local.remove) await local.remove(HEADER_STATE_STORAGE_KEY).catch(() => undefined);
-    if (sync) await restoreSync(sync, prevSynced, writtenSync);
+    if (sync && (writtenSync.length || !norm.syncEnabled))
+      await restoreSync(sync, prevSynced, writtenSync);
     throw err;
   }
 }
@@ -173,30 +252,52 @@ export async function saveHeaderState(
   state: HeaderState,
   opts: { sourceId?: string } = {},
 ): Promise<SaveResult> {
-  const norm = normalizeHeaderState(state);
   if (!hasChromeStorage()) {
-    await persistCommittedHeaderState(norm, opts);
+    await persistCommittedHeaderState(state, opts);
     await discardMatchingHeaderDraft(state, opts.sourceId);
     return { ok: true, ruleCount: 0 };
   }
-  const prev = await loadHeaderState().catch(() => DEFAULT_STATE);
-  const res = normalizeSaveResult(
-    await chrome.runtime.sendMessage({ type: 'M_HEADER_APPLY_STATE', state: norm }),
+  return normalizeSaveResult(
+    await chrome.runtime.sendMessage({
+      type: 'M_HEADER_SAVE_STATE',
+      state,
+      sourceId: opts.sourceId,
+    }),
   );
+}
+
+// Run the entire transaction in the service worker's queue, even if the popup closes.
+export async function applyAndPersistHeaderState(
+  state: HeaderState,
+  opts: { sourceId?: string },
+  apply: (state: HeaderState) => Promise<SaveResult>,
+): Promise<SaveResult> {
+  if (!isStateLike(state)) return { ok: false, ruleCount: 0, error: 'Invalid profile data.' };
+  const prev = await loadHeaderState();
+  const norm = normalizeHeaderState(state);
+  const res = await apply(norm);
   if (!res.ok) return res;
   try {
     await persistCommittedHeaderState(norm, opts);
   } catch (err) {
-    await chrome.runtime
-      .sendMessage({ type: 'M_HEADER_APPLY_STATE', state: prev })
-      .catch(() => undefined);
+    const rollback = await apply(prev).catch((error) => ({
+      ok: false,
+      error: toErrorMessage(error, 'Unknown rollback error'),
+    }));
+    const reason = toErrorMessage(err, 'Unknown storage error');
     return {
       ok: false,
       ruleCount: 0,
-      error: `Rules were rolled back because storage failed: ${toErrorMessage(err, 'Unknown storage error')}`,
+      error: rollback.ok
+        ? `Rules were rolled back because storage failed: ${reason}`
+        : `Storage failed: ${reason}. Could not restore rules: ${rollback.error}`,
     };
   }
-  await discardMatchingHeaderDraft(state, opts.sourceId);
+  // The commit succeeded. Recheck draft ownership before retrying a transient cleanup failure.
+  const clearDraft = () => discardMatchingHeaderDraft(state, opts.sourceId);
+  await clearDraft()
+    .catch(clearDraft)
+    .catch(() => undefined);
   return res;
 }
 
@@ -205,23 +306,31 @@ export function subscribeHeaderState(
 ): () => void {
   if (!hasChromeStorage() || !chrome.storage.onChanged) return () => undefined;
   let active = true;
+  let revision = 0;
   const emit = (raw: unknown) => {
     const s = unwrapStored(raw);
     listener(normalizeHeaderState(s.state), { sourceId: s.sourceId });
   };
   const onChange = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
     if (area === 'local') {
-      if (HEADER_STATE_STORAGE_KEY in changes) emit(changes[HEADER_STATE_STORAGE_KEY].newValue);
+      if (HEADER_STATE_STORAGE_KEY in changes) {
+        revision++;
+        emit(changes[HEADER_STATE_STORAGE_KEY].newValue);
+      }
       return;
     }
     if (area !== 'sync' || !hasActiveSyncStateChange(changes)) return;
+    const current = ++revision;
     if (!hasChunkedSync(changes)) {
       const legacy = changes[HEADER_STATE_STORAGE_KEY]?.newValue;
-      if (legacy !== undefined) emit(legacy);
+      if (isStateLike(unwrapStored(legacy).state)) emit(legacy);
       return;
     }
     void resolveSyncedStateFromChanges(changes).then(
-      (res) => active && res && listener(res.state, { sourceId: res.sourceId }),
+      (res) => {
+        if (active && current === revision && res) listener(res.state, { sourceId: res.sourceId });
+      },
+      () => undefined,
     );
   };
   chrome.storage.onChanged.addListener(onChange);
@@ -239,6 +348,7 @@ export async function resolveSyncedStateFromChanges(
     const snap = hasSyncGet() ? await readSyncArea(chrome.storage.sync) : readSyncChanges(changes);
     if (!snap.complete || snap.stored === undefined) return undefined;
     const u = unwrapStored(snap.stored);
+    if (!isStateLike(u.state)) return undefined;
     return {
       stored: snap.stored,
       state: normalizeHeaderState(u.state),
@@ -248,6 +358,7 @@ export async function resolveSyncedStateFromChanges(
   const legacy = changes[HEADER_STATE_STORAGE_KEY]?.newValue;
   if (legacy === undefined) return undefined;
   const u = unwrapStored(legacy);
+  if (!isStateLike(u.state)) return undefined;
   return { stored: legacy, state: normalizeHeaderState(u.state), sourceId: u.sourceId };
 }
 
@@ -283,19 +394,15 @@ export async function discardMatchingHeaderDraft(
   if (
     !draft ||
     (sourceId && draft.sourceId !== sourceId) ||
-    JSON.stringify(draft.state) !== JSON.stringify(state)
+    JSON.stringify(normalizeHeaderState(draft.state)) !==
+      JSON.stringify(normalizeHeaderState(state))
   )
     return;
   if (!hasChromeStorage()) window.localStorage.removeItem(HEADER_DRAFT_STORAGE_KEY);
   else if (chrome.storage.local.remove) await chrome.storage.local.remove(HEADER_DRAFT_STORAGE_KEY);
 }
 
-async function writeChunkedSync(
-  sync: Pick<chrome.storage.StorageArea, 'remove' | 'set'>,
-  stored: StoredState,
-  prev: SyncSnap,
-  sourceId?: string,
-): Promise<string[]> {
+function prepareChunkedSync(stored: StoredState, prev: SyncSnap) {
   const serialized = JSON.stringify(stored);
   const chunks = splitSyncChunks(serialized);
   const meta: SyncMeta = {
@@ -303,11 +410,10 @@ async function writeChunkedSync(
     chunked: true,
     chunkCount: chunks.length,
     checksum: fnv1aHex(serialized),
-    ...(sourceId ? { sourceId } : {}),
+    ...(stored.sourceId ? { sourceId: stored.sourceId } : {}),
   };
   const entries = chunks.map((c, i) => [getSyncChunkKey(i), c] as const);
   const payload = Object.fromEntries([[HEADER_STATE_SYNC_META_KEY, meta], ...entries]);
-  await sync.set(payload);
 
   const stale = [
     ...(prev.legacy !== undefined ? [HEADER_STATE_STORAGE_KEY] : []),
@@ -315,8 +421,7 @@ async function writeChunkedSync(
       ? chunkKeys(prev.meta.chunkCount).slice(chunks.length)
       : []),
   ];
-  if (stale.length && sync.remove) await sync.remove(stale);
-  return Object.keys(payload);
+  return { payload, stale };
 }
 
 async function restoreSync(
@@ -390,13 +495,26 @@ function fnv1aHex(value: string): string {
 }
 
 export function normalizeHeaderState(value: unknown): HeaderState {
-  const cand = unwrapStored(value).state as Partial<HeaderState> | undefined;
-  if (!cand?.groups?.length) return DEFAULT_STATE;
-  const methods = new Set<string>(REQUEST_METHODS);
+  const cand = unwrapStored(value).state;
+  if (!isRecord(cand) || !Array.isArray(cand.groups)) return DEFAULT_STATE;
+  const profiles = cand.groups.filter(isRecord);
+  if (!profiles.length) return DEFAULT_STATE;
+
+  // Validation and keyed rows share one ID namespace across all profiles.
+  const ids = new Set<string>();
+  const uniqueId = (id: unknown, fallback: string) => {
+    const base = toText(id, fallback);
+    let candidate = base;
+    let suffix = 2;
+    while (ids.has(candidate)) candidate = `${base}-${suffix++}`;
+    ids.add(candidate);
+    return candidate;
+  };
+  const profileIds = profiles.map((g, i) => uniqueId(g.id, `profile-${i + 1}`));
 
   const normHdrs = (v: unknown, gi: number, scope: string) =>
     mapArr(v, (c, i) => ({
-      id: toText(c.id, `${scope}-header-${gi + 1}-${i + 1}`),
+      id: uniqueId(c.id, `${scope}-header-${gi + 1}-${i + 1}`),
       enabled: c.enabled !== false,
       name: toText(c.name),
       value: toText(c.value),
@@ -408,7 +526,7 @@ export function normalizeHeaderState(value: unknown): HeaderState {
 
   const normCookies = (v: unknown, gi: number, target: string): CookieEntry[] =>
     mapArr(v, (c, i) => ({
-      id: toText(c.id, `${target}-cookie-${gi + 1}-${i + 1}`),
+      id: uniqueId(c.id, `${target}-cookie-${gi + 1}-${i + 1}`),
       enabled: c.enabled !== false,
       name: toText(c.name),
       value: toText(c.value),
@@ -416,14 +534,13 @@ export function normalizeHeaderState(value: unknown): HeaderState {
       operation: c.operation === 'set' ? 'set' : 'append',
     }));
 
-  const groups = cand.groups.map((g, gi) => {
-    const legacy = g as typeof g & { headers?: unknown[] };
+  const groups = profiles.map((g, gi) => {
     return {
-      id: toText(g.id, `profile-${gi + 1}`),
+      id: profileIds[gi],
       name: toText(g.name, `Profile ${gi + 1}`),
-      enabled: g.enabled !== false,
+      enabled: g.enabled !== false && isProfile(g),
       requestHeaders: normHdrs(
-        Array.isArray(g.requestHeaders) ? g.requestHeaders : legacy.headers,
+        Array.isArray(g.requestHeaders) ? g.requestHeaders : g.headers,
         gi,
         'request',
       ),
@@ -432,14 +549,14 @@ export function normalizeHeaderState(value: unknown): HeaderState {
         const pattern = toText(f.pattern);
         const isRx = f.matchType === 'regex' || (!f.matchType && pattern.trim().startsWith('^'));
         return {
-          id: toText(f.id, `filter-${gi + 1}-${i + 1}`),
+          id: uniqueId(f.id, `filter-${gi + 1}-${i + 1}`),
           enabled: f.enabled !== false,
           pattern,
           matchType: isRx ? ('regex' as const) : ('contains' as const),
         };
       }),
       domainFilters: mapArr(g.domainFilters, (f, i): DomainFilter => ({
-        id: toText(f.id, `domain-${gi + 1}-${i + 1}`),
+        id: uniqueId(f.id, `domain-${gi + 1}-${i + 1}`),
         enabled: f.enabled !== false,
         domain: toText(f.domain),
         excluded: f.excluded === true,
@@ -447,10 +564,12 @@ export function normalizeHeaderState(value: unknown): HeaderState {
       })),
       browserFilters: Array.isArray(g.browserFilters)
         ? g.browserFilters.flatMap((f, i): BrowserScopeFilter[] =>
-            (f.type === 'tab' || f.type === 'tab-group' || f.type === 'window') && isPos(f.scopeId)
+            isRecord(f) &&
+            (f.type === 'tab' || f.type === 'tab-group' || f.type === 'window') &&
+            isPos(f.scopeId)
               ? [
                   {
-                    id: toText(f.id, `scope-${gi + 1}-${i + 1}`),
+                    id: uniqueId(f.id, `scope-${gi + 1}-${i + 1}`),
                     enabled: f.enabled !== false,
                     type: f.type,
                     scopeId: Number(f.scopeId),
@@ -466,13 +585,13 @@ export function normalizeHeaderState(value: unknown): HeaderState {
       requestCookies: normCookies(g.requestCookies, gi, 'request'),
       responseCookies: normCookies(g.responseCookies, gi, 'response'),
       cspDirectives: mapArr(g.cspDirectives, (d, i): CspDirective => ({
-        id: toText(d.id, `csp-${gi + 1}-${i + 1}`),
+        id: uniqueId(d.id, `csp-${gi + 1}-${i + 1}`),
         enabled: d.enabled !== false,
         name: toText(d.name),
         value: toText(d.value),
       })),
       redirects: mapArr(g.redirects, (r, i): UrlRedirect => ({
-        id: toText(r.id, `redirect-${gi + 1}-${i + 1}`),
+        id: uniqueId(r.id, `redirect-${gi + 1}-${i + 1}`),
         enabled: r.enabled !== false,
         targetUrl: toText(r.targetUrl),
         ...(typeof r.sourcePattern === 'string' ? { sourcePattern: r.sourcePattern } : {}),
@@ -538,9 +657,16 @@ export function parsePortableState(
   } catch {
     return { ok: false, error: 'Invalid JSON' };
   }
-  const c = parsed as { schema?: string; state?: unknown } | undefined;
+  const c = isRecord(parsed) ? parsed : undefined;
   if (c?.schema && c.schema !== PORTABLE_SCHEMA)
     return { ok: false, error: 'Unsupported backup schema' };
+  if (
+    c?.schema === PORTABLE_SCHEMA &&
+    c.version !== undefined &&
+    c.version !== 1 &&
+    c.version !== STORAGE_VERSION
+  )
+    return { ok: false, error: 'Unsupported backup version' };
   const s = c?.schema === PORTABLE_SCHEMA ? c.state : parsed;
   return isStateLike(s)
     ? { ok: true, state: normalizeHeaderState(s) }

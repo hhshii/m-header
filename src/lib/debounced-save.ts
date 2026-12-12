@@ -16,6 +16,7 @@ export function createDebouncedSaver<T>({ delayMs, save, onSchedule, onStatus }:
   let failed: { value: T } | undefined;
   let ready = false;
   let inFlight: Promise<void> | undefined;
+  let revision = 0;
 
   const notify = (status: DebouncedSaveStatus, error?: string) => onStatus?.(status, error);
   const clearTimer = () => {
@@ -25,14 +26,20 @@ export function createDebouncedSaver<T>({ delayMs, save, onSchedule, onStatus }:
 
   function schedule(value: T) {
     clearTimer();
+    const edit = ++revision;
     pending = { value };
+    failed = undefined;
     ready = false;
     notify('pending');
     if (onSchedule) {
       try {
-        void Promise.resolve(onSchedule(value)).catch((err) =>
-          notify('error', `Draft could not be saved: ${toErrorMessage(err, 'Unknown save error')}`),
-        );
+        void Promise.resolve(onSchedule(value)).catch((err) => {
+          if (edit === revision && pending)
+            notify(
+              'error',
+              `Draft could not be saved: ${toErrorMessage(err, 'Unknown save error')}`,
+            );
+        });
       } catch (err) {
         notify('error', `Draft could not be saved: ${toErrorMessage(err, 'Unknown save error')}`);
       }
@@ -46,13 +53,16 @@ export function createDebouncedSaver<T>({ delayMs, save, onSchedule, onStatus }:
 
   function cancelPending() {
     clearTimer();
+    revision++;
     pending = undefined;
+    failed = undefined;
     ready = false;
   }
 
   function startReadySave(): Promise<void> {
     if (inFlight) return inFlight;
     if (!pending || !ready) return Promise.resolve();
+    const edit = revision;
     const { value } = pending;
     pending = undefined;
     ready = false;
@@ -65,8 +75,8 @@ export function createDebouncedSaver<T>({ delayMs, save, onSchedule, onStatus }:
       } catch (err) {
         result = { ok: false, error: toErrorMessage(err, 'Unknown save error') };
       }
-      if (pending) notify('pending');
-      else if (result.ok) {
+      if (edit !== revision) return;
+      if (result.ok) {
         failed = undefined;
         notify('saved');
       } else {

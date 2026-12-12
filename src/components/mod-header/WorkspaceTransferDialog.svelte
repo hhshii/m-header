@@ -22,14 +22,30 @@
   let { session, onCloseAutoFocus }: { session: EditorSession; onCloseAutoFocus: (e: Event) => void } = $props();
   let copied = $state(false);
   let copiedTimer: number | undefined;
-  onDestroy(() => window.clearTimeout(copiedTimer));
+  let readingFile = $state(false);
+  let fileReadId = 0;
+  onDestroy(() => {
+    fileReadId++;
+    window.clearTimeout(copiedTimer);
+  });
 
   async function readFile(e: Event & { currentTarget: HTMLInputElement }) {
     const file = e.currentTarget.files?.[0];
     if (!file) return;
-    session.transferText = await file.text();
-    session.transferMessage = `Loaded ${file.name}`;
     e.currentTarget.value = '';
+    const id = ++fileReadId;
+    readingFile = true;
+    session.transferMessage = 'Reading file…';
+    try {
+      const text = await file.text();
+      if (id !== fileReadId) return;
+      session.transferText = text;
+      session.transferMessage = `Loaded ${file.name}`;
+    } catch {
+      if (id === fileReadId) session.transferMessage = `Could not read ${file.name}`;
+    } finally {
+      if (id === fileReadId) readingFile = false;
+    }
   }
 
   async function copyTransferText() {
@@ -86,7 +102,7 @@
         class="ms-auto"
         kind={session.importMode === 'replace' ? 'dangerGhost' : 'primary'}
         dataTestid="apply-local-import"
-        disabled={!session.transferText.trim()}
+        disabled={readingFile || !session.transferText.trim()}
         onclick={() => session.applyImport()}
       >
         <CheckIcon size={14} /><span>{session.importMode === 'replace' ? 'Replace all' : 'Merge'}</span>
@@ -96,6 +112,7 @@
         kind="secondary"
         ariaLabel={mode === 'export' ? 'Copy export JSON' : 'Copy compiled DNR rules'}
         title={mode === 'export' ? 'Copy export JSON' : 'Copy compiled DNR rules JSON'}
+        disabled={!session.transferText}
         onclick={() => void copyTransferText()}
       >
         {#if copied}<CheckIcon size={14} />{:else}<ClipboardIcon size={14} />{/if}
@@ -114,6 +131,7 @@
     class="min-h-[220px] max-h-80 resize-y overflow-y-auto bg-background font-mono text-[12px] leading-[1.45]"
     aria-label={mode === 'rules' ? 'Compiled DNR rules JSON' : 'Profile JSON'}
     readonly={mode !== 'import'}
+    oninput={() => { fileReadId++; readingFile = false; session.transferMessage = ''; }}
     spellcheck="false"
     placeholder={mode === 'import' ? 'Paste exported GHC JSON here or load a .json file...' : ''}
     bind:value={session.transferText}

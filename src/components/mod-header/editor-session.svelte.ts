@@ -1,7 +1,7 @@
 import { resolveTabIdsByGroup } from '@/lib/browser-scope';
 import { createDebouncedSaver, type DebouncedSaveStatus } from '@/lib/debounced-save';
 import { compileDynamicRules } from '@/lib/dnr';
-import { resolveRegexFiltersByGroup } from '@/lib/regex-filters';
+import { resolveAppendRegexes, resolveRegexFiltersByGroup } from '@/lib/regex-filters';
 import {
   discardMatchingHeaderDraft,
   loadHeaderDraft,
@@ -31,6 +31,7 @@ export type UndoNotice = { message: string; canUndo: boolean };
 export class EditorSession {
   state = $state.raw<HeaderState>(DEFAULT_STATE);
   loaded = $state(false);
+  loadError = $state('');
   saveState = $state<DebouncedSaveStatus>('idle');
   saveError = $state('');
   actionError = $state('');
@@ -40,7 +41,6 @@ export class EditorSession {
   transferMessage = $state('');
   importMode = $state<'replace' | 'merge'>('merge');
   clockNow = $state(Date.now());
-  compiledRules = $state.raw<chrome.declarativeNetRequest.Rule[]>([]);
   history = $state.raw<{ past: HeaderState[]; future: HeaderState[] }>({ past: [], future: [] });
   undoNotice = $state<UndoNotice | null>(null);
   currentTab = $state<ActiveTabInfo | null>(null);
@@ -49,8 +49,8 @@ export class EditorSession {
   private unsub?: () => void;
   private port?: chrome.runtime.Port;
   private previewGen = 0;
-  private extGen = 0;
-  private timers: { clock?: number; refresh?: number; notice?: number } = {};
+  private receivedExternal = false;
+  private timers: { clock?: number; notice?: number } = {};
   private lastCoalesce = { key: undefined as string | undefined, at: 0 };
   private destroyed = false;
   private silentSelection = false;
@@ -58,15 +58,7 @@ export class EditorSession {
   private readonly saver = createDebouncedSaver<HeaderState>({
     delayMs: 450,
     onSchedule: (s) => persistHeaderDraft(s, { sourceId: this.sourceId }),
-    save: async (state) => {
-      let gen = this.extGen;
-      let res = await saveHeaderState(state, { sourceId: this.sourceId });
-      while (res.ok && gen !== this.extGen && !this.destroyed) {
-        gen = this.extGen;
-        res = await saveHeaderState(this.state, { sourceId: this.sourceId });
-      }
-      return res;
-    },
+    save: (state) => saveHeaderState(state, { sourceId: this.sourceId }),
     onStatus: (status, error) => {
       if (this.silentSelection) {
         if (status === 'saved') this.silentSelection = false;
@@ -83,7 +75,7 @@ export class EditorSession {
     return this.state.groups.find((g) => g.id === this.state.activeGroupId) || this.state.groups[0];
   }
   get issueList(): ValidationIssue[] {
-    return validateHeaderState(this.state);
+    return validateHeaderState(this.state, this.clockNow);
   }
   get issues(): Map<string, string> {
     return new Map(this.issueList.map((i) => [i.itemId, i.message]));
@@ -93,6 +85,16 @@ export class EditorSession {
   }
 
   async initialize(): Promise<void> {
+    this.loadError = '';
+    try {
+      await this.load();
+    } catch (error) {
+      this.disconnect();
+      if (!this.destroyed) this.loadError = toErrorMessage(error);
+    }
+  }
+
+  private async load(): Promise<void> {
     try {
       this.port =
         typeof chrome !== 'undefined'
@@ -104,7 +106,8 @@ export class EditorSession {
 
     let externalDuringLoad: HeaderState | undefined;
     this.unsub = subscribeHeaderState((next, meta) => {
-      if (meta.sourceId === this.sourceId) return;
+      // A queued local save can commit after another editor's update.
+      if (meta.sourceId === this.sourceId && !this.receivedExternal) return;
       if (!this.loaded) externalDuringLoad = next;
       else this.acceptExternalState(next);
     });
@@ -119,25 +122,32 @@ export class EditorSession {
     this.state = externalDuringLoad || draft?.state || stored;
     this.loaded = true;
     if (draft && !externalDuringLoad) this.schedule(this.state);
-    await this.refreshRules();
-    if (!this.destroyed) this.syncClockTimer();
+    this.syncClockTimer();
   }
 
   destroy(): void {
     this.destroyed = true;
-    this.unsub?.();
     Object.values(this.timers).forEach((id) => window.clearTimeout(id));
+    this.disconnect();
+    void this.saver.dispose();
+  }
+
+  private disconnect(): void {
+    this.unsub?.();
+    this.unsub = undefined;
     try {
       this.port?.disconnect();
     } catch {
       // Ignore already-disconnected ports.
     }
     this.port = undefined;
-    void this.saver.dispose();
   }
 
   flush = () => void this.saver.flush();
-  retry = () => void this.saver.retry();
+  retry = () => {
+    this.schedule(this.state);
+    this.flush();
+  };
   undo = () => this.stepHistory(-1);
   redo = () => this.stepHistory(1);
 
@@ -153,7 +163,8 @@ export class EditorSession {
   }
 
   selectGroup(groupId: string): void {
-    if (groupId === this.state.activeGroupId) return;
+    if (groupId === this.state.activeGroupId || !this.state.groups.some((g) => g.id === groupId))
+      return;
     this.lastCoalesce.key = undefined;
     const silent = this.saveState === 'idle' || this.saveState === 'saved';
     this.silentSelection = silent;
@@ -166,6 +177,7 @@ export class EditorSession {
     updater: (g: HeaderGroup) => HeaderGroup,
     options?: CommitOptions,
   ): void {
+    if (!this.state.groups.some((g) => g.id === groupId)) return;
     this.commit(
       (cur) => ({ ...cur, groups: cur.groups.map((g) => (g.id === groupId ? updater(g) : g)) }),
       options,
@@ -178,6 +190,9 @@ export class EditorSession {
 
   commit(updater: (s: HeaderState) => HeaderState, options: CommitOptions = {}): void {
     const cur = this.state;
+    const next = updater(cur);
+    if (next === cur) return;
+    this.dismissUndoNotice();
     const now = Date.now();
     const coalesce =
       Boolean(options.coalesceKey) &&
@@ -189,7 +204,7 @@ export class EditorSession {
       future: [],
     };
     this.lastCoalesce = { key: options.coalesceKey, at: options.coalesceKey ? now : 0 };
-    this.applyLocal(updater(cur));
+    this.applyLocal(next);
   }
 
   moveGroup(fromId: string, toId: string): void {
@@ -217,22 +232,19 @@ export class EditorSession {
   }
 
   inspectRules(): void {
-    const syncText = () => {
-      this.transferText = JSON.stringify(this.compiledRules, null, 2);
-      this.transferMessage = pluralize(this.compiledRules.length, 'compiled rule');
-    };
-    syncText();
     this.transferMode = 'rules';
-    void this.refreshRules().then(
-      () => !this.destroyed && this.transferMode === 'rules' && syncText(),
-    );
+    void this.refreshRules();
   }
 
   applyImport(): void {
     const res = parsePortableState(this.transferText);
     if (!res.ok) return void (this.transferMessage = res.error);
     const merge = this.importMode === 'merge';
-    this.commit(() => (merge ? mergePortableState(this.state, res.state) : res.state));
+    this.commit((current) =>
+      merge
+        ? mergePortableState(current, res.state)
+        : { ...res.state, syncEnabled: current.syncEnabled },
+    );
     const summary = `${merge ? 'Merged' : 'Replaced with'} ${pluralize(res.state.groups.length, 'profile')}`;
     this.transferMessage = summary;
     this.transferMode = 'idle';
@@ -240,31 +252,39 @@ export class EditorSession {
     this.showUndoNotice(summary, true);
   }
 
-  scheduleRefreshRules(): void {
-    if (this.destroyed) return;
-    window.clearTimeout(this.timers.refresh);
-    this.timers.refresh = window.setTimeout(() => void this.refreshRules(), 150);
-  }
-
-  async refreshRules(): Promise<void> {
+  private async refreshRules(): Promise<void> {
+    if (this.destroyed || this.transferMode !== 'rules') return;
     const gen = ++this.previewGen;
+    const current = () =>
+      !this.destroyed && gen === this.previewGen && this.transferMode === 'rules';
+    this.transferText = '';
+    this.transferMessage = 'Compiling rules...';
     const ok = typeof chrome !== 'undefined';
-    const [tabIdsByGroup, regexFiltersByGroup] = await Promise.all([
-      ok && chrome.tabs?.query
-        ? resolveTabIdsByGroup(this.state, (q) => chrome.tabs.query(q))
-        : undefined,
-      ok && chrome.declarativeNetRequest?.isRegexSupported
-        ? resolveRegexFiltersByGroup(this.state, (o) =>
-            chrome.declarativeNetRequest.isRegexSupported(o),
-          )
-        : undefined,
-    ]);
-    if (this.destroyed || gen !== this.previewGen || !this.activeGroup) return;
-    this.compiledRules = compileDynamicRules(this.state, {
-      tabIdsByGroup,
-      regexFiltersByGroup,
-      now: this.clockNow,
-    });
+    const state = this.state;
+    try {
+      const dnr = ok ? chrome.declarativeNetRequest : undefined;
+      const [tabIdsByGroup, regexFiltersByGroup, appendRegexes] = await Promise.all([
+        ok && chrome.tabs?.query
+          ? resolveTabIdsByGroup(state, (q) => chrome.tabs.query(q))
+          : undefined,
+        dnr?.isRegexSupported
+          ? resolveRegexFiltersByGroup(state, (o) => dnr.isRegexSupported(o))
+          : undefined,
+        dnr?.isRegexSupported
+          ? resolveAppendRegexes(state, (o) => dnr.isRegexSupported(o))
+          : undefined,
+      ]);
+      if (!current()) return;
+      const rules = compileDynamicRules(state, {
+        tabIdsByGroup,
+        regexFiltersByGroup,
+        appendRegexes,
+      });
+      this.transferText = JSON.stringify(rules, null, 2);
+      this.transferMessage = pluralize(rules.length, 'compiled rule');
+    } catch (error) {
+      if (current()) this.transferMessage = `Preview failed: ${toErrorMessage(error)}`;
+    }
   }
 
   private stepHistory(dir: -1 | 1): void {
@@ -289,7 +309,7 @@ export class EditorSession {
     this.state = next;
     this.schedule(next);
     this.syncClockTimer();
-    this.scheduleRefreshRules();
+    void this.refreshRules();
   }
 
   private async queryCurrentTab(): Promise<ActiveTabInfo | null> {
@@ -312,6 +332,7 @@ export class EditorSession {
 
   private schedule(next: HeaderState, silent = false): void {
     if (!this.loaded) return;
+    this.receivedExternal = false;
     if (!isStateReadyToApply(next)) {
       this.saver.cancelPending();
       if (!silent) {
@@ -320,6 +341,7 @@ export class EditorSession {
         this.saveError = '';
       }
       void persistHeaderDraft(next, { sourceId: this.sourceId }).catch((err) => {
+        if (this.destroyed || this.state !== next) return;
         this.silentSelection = false;
         this.saveState = 'error';
         this.saveError = `Draft could not be saved: ${toErrorMessage(err)}`;
@@ -334,23 +356,31 @@ export class EditorSession {
     if (JSON.stringify(next) === JSON.stringify(this.state)) return;
     const prev = this.state;
     this.lastCoalesce.key = undefined;
-    this.extGen += 1;
+    const recover =
+      this.saveState === 'pending' || this.saveState === 'error' || this.saveState === 'saving';
+    this.receivedExternal = true;
+    this.silentSelection = false;
     this.saver.cancelPending();
-    void discardMatchingHeaderDraft(prev, this.sourceId);
+    void discardMatchingHeaderDraft(prev, this.sourceId).catch((error) => {
+      this.actionError = `Could not clear the old draft: ${toErrorMessage(error)}`;
+    });
+    this.dismissUndoNotice();
     this.state = next;
-    this.history = { past: [], future: [] };
+    this.history = { past: recover ? [prev] : [], future: [] };
+    if (recover) this.showUndoNotice('Profiles changed elsewhere. Undo to restore your edits.');
     this.saveState = 'saved';
     this.saveError = '';
     this.syncClockTimer();
-    this.scheduleRefreshRules();
+    void this.refreshRules();
   }
 
   private syncClockTimer(): void {
     window.clearTimeout(this.timers.clock);
     if (this.destroyed) return;
     const now = Date.now();
+    this.clockNow = now;
     const upcoming = this.state.groups
-      .filter((g) => g.enabled && g.autoOffAt && g.autoOffAt > now)
+      .filter((g) => g.autoOffAt && g.autoOffAt > now)
       .map((g) => g.autoOffAt!);
     if (!upcoming.length) return;
     const delay = Math.min(30_000, Math.max(1_000, Math.min(...upcoming) - now));
@@ -363,7 +393,7 @@ export class EditorSession {
           (g) => g.enabled && g.autoOffAt && g.autoOffAt > prev && g.autoOffAt <= this.clockNow,
         )
       ) {
-        this.scheduleRefreshRules();
+        void this.refreshRules();
       }
       this.syncClockTimer();
     }, delay);

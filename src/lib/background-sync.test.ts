@@ -61,6 +61,34 @@ const makePromoter = (
 };
 
 describe('createDraftPromoter & createEditorPortGate', () => {
+  it('restores committed rules if the draft cannot be rechecked after applying it', async () => {
+    const { promote, applyState, persistCommitted } = makePromoter({
+      getCurrentDraft: vi
+        .fn<PDeps['getCurrentDraft']>()
+        .mockResolvedValueOnce(dVal('draft'))
+        .mockRejectedValueOnce(new Error('Draft read failed')),
+    });
+    await expect(promote()).resolves.toMatchObject({ ok: false });
+    expect(applyState).toHaveBeenLastCalledWith(sVal('previous'));
+    expect(persistCommitted).not.toHaveBeenCalled();
+  });
+
+  it('restores a newer committed profile when another editor finishes during promotion', async () => {
+    let committed = sVal('previous');
+    const { promote, applyState } = makePromoter({
+      getCurrentDraft: vi.fn<PDeps['getCurrentDraft']>().mockResolvedValueOnce(dVal('draft')),
+      loadCommittedState: vi
+        .fn<PDeps['loadCommittedState']>()
+        .mockImplementation(async () => committed),
+      applyState: vi.fn<PDeps['applyState']>().mockImplementation(async () => {
+        committed = sVal('newer');
+        return { ok: true, ruleCount: 1 };
+      }),
+    });
+    await promote();
+    expect(applyState).toHaveBeenLastCalledWith(sVal('newer'));
+  });
+
   it('promotes valid drafts, handles races/invalid/storage errors, and serializes promotions', async () => {
     const [prev, first, latest] = [sVal('previous'), dVal('first'), dVal('latest')];
     const ok = makePromoter();
@@ -160,6 +188,49 @@ describe('createRuleSynchronizer', () => {
     return { sync, dyn, ses, setBadgeText, setBadgeBackgroundColor };
   };
 
+  it('restores the previous dynamic rules if Chrome rejects session rules', async () => {
+    const { sync, dyn, ses } = makeSync();
+    await sync(sVal('original'));
+    const before = [...dyn.rules];
+    const scoped = sVal('only-in-one-tab');
+    scoped.groups[0].browserFilters = [
+      { id: 'scope', enabled: true, type: 'tab', scopeId: 9, label: 'Tab 9' },
+    ];
+    ses.update.mockRejectedValueOnce(new Error('Session rule quota exceeded'));
+    await expect(sync(scoped)).rejects.toThrow('Session rule quota exceeded');
+    expect(dyn.rules).toEqual(before);
+    expect(ses.rules).toEqual([]);
+    await expect(sync(scoped)).resolves.toMatchObject({ ok: true, ruleCount: 1 });
+    expect(dyn.rules).toEqual([]);
+    expect(ses.rules[0].condition.tabIds).toEqual([9]);
+  });
+
+  it('keeps applied rules and retries the badge after action API failure', async () => {
+    const { sync, dyn, setBadgeText } = makeSync();
+    setBadgeText.mockRejectedValueOnce(new Error('Action unavailable'));
+    await expect(sync(sVal('new'))).resolves.toMatchObject({ ok: true, ruleCount: 1 });
+    expect(dyn.rules).toHaveLength(1);
+    await sync(sVal('new'));
+    expect(setBadgeText).toHaveBeenCalledTimes(2);
+    expect(dyn.update).toHaveBeenCalledTimes(1);
+  });
+
+  it('restores both rule sets if Chrome cannot schedule auto-off', async () => {
+    const scheduleAutoOff = vi.fn().mockResolvedValue(undefined);
+    const { sync, dyn, ses } = makeSync({ scheduleAutoOff });
+    await sync(sVal('original'));
+    const before = [...dyn.rules];
+    const next = sVal('only-in-one-tab');
+    next.groups[0].browserFilters = [
+      { id: 'scope', enabled: true, type: 'tab', scopeId: 9, label: 'Tab 9' },
+    ];
+    next.groups[0].autoOffAt = Date.now() + 60_000;
+    scheduleAutoOff.mockRejectedValueOnce(new Error('Alarm limit'));
+    await expect(sync(next)).rejects.toThrow('Alarm limit');
+    expect(dyn.rules).toEqual(before);
+    expect(ses.rules).toEqual([]);
+  });
+
   it('serializes refreshes, routes session rules, applies regex chunks, and skips no-op updates', async () => {
     const gate = deferred<void>();
     const upd = vi
@@ -243,12 +314,14 @@ describe('background service worker lifecycle', () => {
     });
     const [dyn, ses] = [createRuleStore(), createRuleStore()];
     const tabsQuery = vi.fn().mockResolvedValue([]);
+    const isRegexSupported = vi.fn().mockResolvedValue({ isSupported: true });
     const bus = {
       connect: [] as Array<(p: EditorPortLike) => void>,
       installed: [] as Array<() => void>,
       message: [] as Array<(m: unknown, s: unknown, r: (v: unknown) => void) => boolean>,
       tabCreated: [] as Array<() => void>,
       tabRemoved: [] as Array<() => void>,
+      tabReplaced: [] as Array<() => void>,
       tabUpdated: [] as Array<(id: number, i: chrome.tabs.OnUpdatedInfo) => void>,
     };
     const on = <T>(arr: T[]) => ({ addListener: vi.fn((fn: T) => arr.push(fn)) });
@@ -268,6 +341,7 @@ describe('background service worker lifecycle', () => {
       tabs: {
         onCreated: on(bus.tabCreated),
         onRemoved: on(bus.tabRemoved),
+        onReplaced: on(bus.tabReplaced),
         onAttached: noop,
         onDetached: noop,
         onUpdated: on(bus.tabUpdated),
@@ -278,7 +352,7 @@ describe('background service worker lifecycle', () => {
         updateDynamicRules: dyn.update,
         getSessionRules: ses.get,
         updateSessionRules: ses.update,
-        isRegexSupported: vi.fn().mockResolvedValue({ isSupported: true }),
+        isRegexSupported,
       },
       action: {
         setBadgeText: vi.fn().mockResolvedValue(undefined),
@@ -298,9 +372,11 @@ describe('background service worker lifecycle', () => {
       localStore: local.store,
       syncStore: sync.store,
       localGet: local.get,
+      localSet: local.set,
       dyn,
       ses,
       tabsQuery,
+      isRegexSupported,
       bus,
       emitChange,
       committedVal,
@@ -308,6 +384,84 @@ describe('background service worker lifecycle', () => {
       sendMessage: (m: unknown) => new Promise((r) => bus.message.forEach((fn) => fn(m, {}, r))),
     };
   }
+
+  it('retains an expiry alarm when a timer elapses during rule installation', async () => {
+    vi.useFakeTimers();
+    const state = sVal('expires');
+    const deadline = Date.now() + 1000;
+    state.groups[0].autoOffAt = deadline;
+    const env = harness(state);
+    await import('../background');
+    const update = env.dyn.update.getMockImplementation()!;
+    env.dyn.update.mockImplementationOnce(async (options) => {
+      await update(options);
+      vi.setSystemTime(deadline + 50);
+    });
+    await env.sendMessage({ type: 'M_HEADER_REFRESH_RULES' });
+    expect(chrome.alarms.create).toHaveBeenCalledWith('m-header-auto-off', { when: deadline });
+    await env.sendMessage({ type: 'M_HEADER_REFRESH_RULES' });
+    expect(env.dyn.rules).toEqual([]);
+    expect(chrome.alarms.clear).toHaveBeenCalledWith('m-header-auto-off');
+  });
+
+  it('serializes profile saves through the end of the storage write', async () => {
+    const env = harness(sVal('initial'));
+    await import('../background');
+    const gate = deferred<void>();
+    const entered = deferred<void>();
+    env.localSet.mockImplementationOnce(async (items) => {
+      entered.resolve();
+      await gate.promise;
+      Object.assign(env.localStore, items);
+    });
+    const save = (value: string) =>
+      env.sendMessage({ type: 'M_HEADER_SAVE_STATE', sourceId: value, state: sVal(value) });
+    const first = save('first');
+    await entered.promise;
+    const second = save('second');
+    await flush();
+    expect(env.dyn.update).toHaveBeenCalledTimes(1);
+    gate.resolve();
+    await expect(Promise.all([first, second])).resolves.toMatchObject([{ ok: true }, { ok: true }]);
+    expect(env.committedVal()).toBe('second');
+    expect(env.dyn.rules[0].action.requestHeaders?.[0].value).toBe('second');
+  });
+
+  it('refreshes window membership after Chrome replaces a tab', async () => {
+    vi.useFakeTimers();
+    const state = sVal('window');
+    state.groups[0].browserFilters = [
+      { id: 'scope', enabled: true, type: 'window', scopeId: 7, label: 'Window 7' },
+    ];
+    const env = harness(state);
+    await import('../background');
+    env.tabsQuery.mockResolvedValue([{ id: 9 }]);
+    await env.sendMessage({ type: 'M_HEADER_REFRESH_RULES' });
+    expect(env.ses.rules[0].condition.tabIds).toEqual([9]);
+    env.tabsQuery.mockResolvedValue([{ id: 10 }]);
+    env.bus.tabReplaced.forEach((fn) => fn());
+    await vi.advanceTimersByTimeAsync(200);
+    expect(env.ses.rules[0].condition.tabIds).toEqual([10]);
+  });
+
+  it('keeps local state when a remote configuration fails Chrome regex checks', async () => {
+    const env = harness(sVal('last valid'));
+    await import('../background');
+    const invalid = { ...sVal('remote'), syncEnabled: true };
+    invalid.groups[0].filters = [flt('(?=test)', { matchType: 'regex' })];
+    env.isRegexSupported.mockResolvedValue({
+      isSupported: false,
+      reason: 'syntaxError',
+    });
+    env.emitChange(
+      { [HEADER_STATE_STORAGE_KEY]: { newValue: { version: 2, state: invalid } } },
+      'sync',
+    );
+    await vi.waitFor(() =>
+      expect(chrome.declarativeNetRequest.isRegexSupported).toHaveBeenCalled(),
+    );
+    expect(env.committedVal()).toBe('last valid');
+  });
 
   it('defers draft promotion while editors are open and promotes on last disconnect or when zero ports exist', async () => {
     const env = harness(sVal('committed'));

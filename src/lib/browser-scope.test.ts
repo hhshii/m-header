@@ -1,7 +1,26 @@
-import { describe, expect, it, vi } from 'vitest';
-import { hasDynamicBrowserScope, hostToUrlRegex, resolveTabIdsByGroup } from './browser-scope';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  captureCurrentBrowserScope,
+  hasDynamicBrowserScope,
+  hostToUrlRegex,
+  resolveTabIdsByGroup,
+} from './browser-scope';
 import { mkGroup, mkState } from './test-helpers';
 import type { BrowserScopeFilter } from './types';
+
+describe('captureCurrentBrowserScope', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('rejects the extension editor as a target tab while allowing its window', async () => {
+    const base = 'chrome-extension://ghc/';
+    vi.stubGlobal('chrome', {
+      runtime: { getURL: () => base },
+      tabs: { query: async () => [{ id: 7, windowId: 5, url: base + 'options.html' }] },
+    });
+    await expect(captureCurrentBrowserScope('tab')).rejects.toThrow('toolbar');
+    await expect(captureCurrentBrowserScope('window')).resolves.toMatchObject({ scopeId: 5 });
+  });
+});
 
 describe('resolveTabIdsByGroup & hasDynamicBrowserScope', () => {
   it('combines direct tabs with window and tab-group membership and handles empty scopes', async () => {

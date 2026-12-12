@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createDebouncedSaver } from './debounced-save';
-import { normalizeHeaderState, persistHeaderDraft, saveHeaderState } from './storage';
+import {
+  applyAndPersistHeaderState,
+  normalizeHeaderState,
+  persistHeaderDraft,
+  saveHeaderState,
+} from './storage';
 import { deferred, hdr, mkState } from './test-helpers';
 import type { HeaderState } from './types';
 
@@ -13,6 +18,47 @@ afterEach(() => {
 const edit = (v: string) => mkState({ requestHeaders: [hdr('X-Debug', v)] });
 
 describe('createDebouncedSaver', () => {
+  it('never retries a superseded edit or reports its late draft failure', async () => {
+    const gate = deferred<void>();
+    const save = vi.fn().mockResolvedValueOnce({ ok: false }).mockResolvedValue({ ok: true });
+    const onStatus = vi.fn();
+    const saver = createDebouncedSaver<string>({
+      delayMs: 450,
+      save,
+      onStatus,
+      onSchedule: async (value) => {
+        if (value === 'old') {
+          await gate.promise;
+          throw new Error('late failure');
+        }
+      },
+    });
+    saver.schedule('old');
+    await saver.flush();
+    saver.schedule('new');
+    await saver.retry();
+    await saver.flush();
+    gate.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(save.mock.calls.map(([value]) => value)).toEqual(['old', 'new']);
+    expect(onStatus).toHaveBeenLastCalledWith('saved', undefined);
+  });
+
+  it('forgets an in-flight failure after cancelling to accept an external edit', async () => {
+    const gate = deferred<{ ok: boolean }>();
+    const save = vi.fn().mockReturnValue(gate.promise);
+    const onStatus = vi.fn();
+    const saver = createDebouncedSaver<string>({ delayMs: 450, save, onStatus });
+    saver.schedule('old');
+    const flushing = saver.flush();
+    saver.cancelPending();
+    gate.resolve({ ok: false });
+    await flushing;
+    await saver.retry();
+    expect(save).toHaveBeenCalledOnce();
+    expect(onStatus).not.toHaveBeenCalledWith('error', expect.any(String));
+  });
+
   it('coalesces edits, persists drafts, cancels, disposes, serializes in-flight saves, and retries errors', async () => {
     const save = vi.fn().mockResolvedValue({ ok: true });
     const onSchedule = vi.fn().mockResolvedValue(undefined);
@@ -84,12 +130,15 @@ describe('header edit save flow', () => {
     sync?: Record<string, unknown>,
   ) => {
     const set = vi.fn().mockResolvedValue(undefined);
-    const sendMessage = vi.fn().mockResolvedValue(sendResult);
+    const apply = vi.fn().mockResolvedValue(sendResult);
+    const sendMessage = vi.fn(({ state, sourceId }) =>
+      applyAndPersistHeaderState(state, { sourceId }, apply),
+    );
     vi.stubGlobal('chrome', {
       storage: { local: { set, ...localExtra }, ...(sync ? { sync } : {}) },
       runtime: { sendMessage },
     });
-    return { set, sendMessage };
+    return { set, sendMessage, apply };
   };
 
   it('applies before persisting, keeps drafts, skips cancelled edits, surfaces DNR errors, rolls back, and clears sync', async () => {
@@ -103,9 +152,7 @@ describe('header edit save flow', () => {
     saver.schedule(edit('final'));
     await vi.advanceTimersByTimeAsync(450);
     await saver.flush();
-    expect(s1.sendMessage.mock.invocationCallOrder[0]).toBeLessThan(
-      s1.set.mock.invocationCallOrder[0],
-    );
+    expect(s1.apply.mock.invocationCallOrder[0]).toBeLessThan(s1.set.mock.invocationCallOrder[0]);
     expect(s1.set).toHaveBeenCalledWith({
       mHeaderState: { version: 2, sourceId: 'editor-test', state: finalState },
     });
@@ -151,7 +198,7 @@ describe('header edit save flow', () => {
       ok: false,
       error: expect.stringContaining('rolled back'),
     });
-    expect(s4.sendMessage).toHaveBeenLastCalledWith({ type: 'M_HEADER_APPLY_STATE', state: prev });
+    expect(s4.apply).toHaveBeenLastCalledWith(prev);
 
     const remove = vi.fn().mockResolvedValue(undefined);
     const s5 = stubSave({ ok: true, ruleCount: 1 }, {}, { remove });

@@ -135,6 +135,14 @@ async function main() {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ publishType }),
   });
+  const submissionState = publishResult?.state;
+  if (
+    !['PENDING_REVIEW', 'STAGED', 'PUBLISHED', 'PUBLISHED_TO_TESTERS'].includes(submissionState)
+  ) {
+    throw new Error(
+      `Chrome Web Store did not confirm submission (state: ${submissionState || 'UNKNOWN'}).`,
+    );
+  }
   console.log(`Publish response: ${JSON.stringify(publishResult)}`);
 }
 

@@ -43,27 +43,26 @@ export function createDraftPromoter(deps: {
       const result = await deps.applyState(draft.state);
       if (!result.ok) return result;
 
-      const current = await deps.getCurrentDraft();
-      if (
-        current?.sourceId !== draft.sourceId ||
-        JSON.stringify(current?.state) !== JSON.stringify(draft.state)
-      ) {
-        await deps.applyState(previous);
+      const rollback = async (reason: string) => {
+        const committed = await deps.loadCommittedState().catch(() => previous);
+        const restored = await deps.applyState(committed);
         return {
           ok: false,
           ruleCount: 0,
-          error: 'A newer edit replaced this draft before it finished applying.',
+          error: restored.ok ? reason : `${reason} Could not restore rules: ${restored.error}`,
         };
-      }
+      };
       try {
+        const current = await deps.getCurrentDraft();
+        if (
+          current?.sourceId !== draft.sourceId ||
+          JSON.stringify(current?.state) !== JSON.stringify(draft.state)
+        ) {
+          return rollback('A newer edit replaced this draft before it finished applying.');
+        }
         await deps.persistCommitted(draft);
       } catch (error) {
-        await deps.applyState(previous);
-        return {
-          ok: false,
-          ruleCount: 0,
-          error: `Rules were rolled back because storage failed: ${toErrorMessage(error, 'Unknown storage error')}`,
-        };
+        return rollback(`Draft storage failed: ${toErrorMessage(error, 'Unknown storage error')}`);
       }
       await deps.clearDraft(draft).catch(() => undefined);
       return result;
@@ -79,6 +78,7 @@ type RuleSyncDeps = {
   setBadgeText: (details: { text: string }) => Promise<void>;
   setBadgeBackgroundColor: (details: { color: string }) => Promise<void>;
   resolveContext?: (state: HeaderState) => Promise<RuleCompilationContext>;
+  scheduleAutoOff?: (state: HeaderState, compiledAt: number) => Promise<void>;
 };
 
 export function createRuleSynchronizer(deps: RuleSyncDeps) {
@@ -91,33 +91,55 @@ export function createRuleSynchronizer(deps: RuleSyncDeps) {
     next: chrome.declarativeNetRequest.Rule[],
   ) => {
     const current = await get();
-    if (!areRuleSetsEqual(current, next)) {
-      await update({ removeRuleIds: current.map((r) => r.id), addRules: next });
-    }
+    if (areRuleSetsEqual(current, next)) return;
+    await update({ removeRuleIds: current.map((r) => r.id), addRules: next });
+    return () => update({ removeRuleIds: next.map((r) => r.id), addRules: current });
   };
 
   return (providedState?: HeaderState): Promise<SaveResult> =>
     enqueue(async () => {
       const state = providedState ?? (await deps.loadState());
-      const rules = compileDynamicRules(state, await deps.resolveContext?.(state));
+      const context = await deps.resolveContext?.(state);
+      const compiledAt = context?.now ?? Date.now();
+      const rules = compileDynamicRules(state, { ...context, now: compiledAt });
       const dynamicRules = rules.filter((r) => !r.condition.tabIds?.length);
       const sessionRules = rules.filter((r) => r.condition.tabIds?.length);
 
-      await syncSet(deps.getDynamicRules, deps.updateDynamicRules, dynamicRules);
-      if (deps.getSessionRules && deps.updateSessionRules) {
-        await syncSet(deps.getSessionRules, deps.updateSessionRules, sessionRules);
-      } else if (sessionRules.length) {
+      if (sessionRules.length && !(deps.getSessionRules && deps.updateSessionRules)) {
         throw new Error('Browser scope filters require session rule support.');
+      }
+      // Each Chrome update is atomic, but the two rule sets and the alarm are independent.
+      const undoDynamic = await syncSet(
+        deps.getDynamicRules,
+        deps.updateDynamicRules,
+        dynamicRules,
+      );
+      let undoSession;
+      try {
+        if (deps.getSessionRules && deps.updateSessionRules) {
+          undoSession = await syncSet(deps.getSessionRules, deps.updateSessionRules, sessionRules);
+        }
+        await deps.scheduleAutoOff?.(state, compiledAt);
+      } catch (error) {
+        const rollback = await Promise.allSettled([undoSession?.(), undoDynamic?.()]);
+        if (rollback.some((r) => r.status === 'rejected')) {
+          throw new Error(`Could not restore previous rules after: ${toErrorMessage(error)}`);
+        }
+        throw error;
       }
 
       const nextText = rules.length ? String(rules.length) : '';
-      if (nextText !== badge.text) {
-        await deps.setBadgeText({ text: nextText });
-        badge.text = nextText;
-      }
-      if (badge.color !== BADGE_COLOR) {
-        await deps.setBadgeBackgroundColor({ color: BADGE_COLOR });
-        badge.color = BADGE_COLOR;
+      try {
+        if (nextText !== badge.text) {
+          await deps.setBadgeText({ text: nextText });
+          badge.text = nextText;
+        }
+        if (badge.color !== BADGE_COLOR) {
+          await deps.setBadgeBackgroundColor({ color: BADGE_COLOR });
+          badge.color = BADGE_COLOR;
+        }
+      } catch {
+        // Retry on the next refresh. The installed rules still need to be persisted.
       }
       return { ok: true, ruleCount: rules.length };
     });

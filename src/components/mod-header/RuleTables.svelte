@@ -11,6 +11,7 @@
   import SelectControl from '@/components/ui/Select.svelte';
   import { getCurrentHostRegex } from '@/lib/browser-scope';
   import { isRequestHeaderAppendSupported } from '@/lib/dnr';
+  import { isRegexFilterTarget } from '@/lib/regex-filters';
   import {
     REQUEST_METHODS,
     RESOURCE_TYPES,
@@ -23,7 +24,7 @@
     type UrlFilter,
     type UrlRedirect,
   } from '@/lib/types';
-  import { isNamedHeader, patchItem, toggleOrdered, toggleResourceType, upsertNamedHeader } from './editor-utils';
+  import { isNamedHeader, patchItem, setProfileTimer, toggleOrdered, toggleResourceType, upsertNamedHeader } from './editor-utils';
 
   type ListKey =
     | 'requestHeaders' | 'responseHeaders' | 'filters' | 'redirects'
@@ -66,11 +67,13 @@
     patchGroup({ [key]: ((group[key] || []) as Array<{ id: string }>).filter((i) => i.id !== id) } as Partial<HeaderGroup>);
 
   async function useCurrentHost(filter: UrlFilter) {
+    const groupId = group.id;
+    const apply = onCurrentHost;
     try {
       const pattern = await getCurrentHostRegex();
       if (!pattern) return onerror?.('Current tab does not have an HTTP(S) hostname.');
       onerror?.('');
-      onCurrentHost?.(group.id, filter.id, pattern);
+      apply?.(groupId, filter.id, pattern);
     } catch (e) {
       onerror?.(e instanceof Error ? e.message : String(e));
     }
@@ -156,7 +159,7 @@
       {@const err = issues.get(r.id)}
       {@const errId = err ? errorId(r.id) : undefined}
       {#snippet fields()}
-        <SelectControl class="field-control op-field" ariaLabel="Redirect source mode" value={r.sourceType || 'contains'} onchange={(v) => patchList('redirects', r.id, { sourceType: v as UrlRedirect['sourceType'] })} options={OPTS.match} />
+        <SelectControl class="field-control op-field" ariaLabel="Redirect source mode" value={r.sourceType ?? (isRegexFilterTarget(r.sourcePattern || '') ? 'regex' : 'contains')} onchange={(v) => patchList('redirects', r.id, { sourceType: v as UrlRedirect['sourceType'] })} options={OPTS.match} />
         {@render textInput('source-field', 'Redirect source pattern', r.sourcePattern || '', 'Source pattern (optional)', (sourcePattern) => patchList('redirects', r.id, { sourcePattern }, `redirect-src:${r.id}`), { invalid: isSourceIssue(err), errId })}
         {@render textInput('value-field', 'Redirect target URL', r.targetUrl, 'https://example.com/new-path', (targetUrl) => patchList('redirects', r.id, { targetUrl }, `redirect-target:${r.id}`), { invalid: Boolean(err && !isSourceIssue(err)), errId })}
       {/snippet}
@@ -195,7 +198,7 @@
         <SelectControl class="field-control op-field" ariaLabel={`${sc.name} operation`} value={h?.operation || 'set'} onchange={(v) => upsert({ operation: v as HeaderOperation })} options={OPTS.headerOp} />
         {@render textInput('value-field', `${sc.name} value`, h?.value || '', sc.placeholder, (value) => upsert({ value }, `cookie-shortcut:${sc.name}`), { disabled: h?.operation === 'remove' })}
       {/snippet}
-      {@render ruleRow('shortcut-row', h?.id, h?.enabled || false, sc.name, undefined, (enabled) => upsert({ enabled }), () => patchGroup({ [sc.key]: list.filter((i) => !isNamedHeader(i, sc.name)) }), fields, { deleteDisabled: !h, deleteLabel: `Delete ${sc.name} header` })}
+      {@render ruleRow('shortcut-row', h?.id, h?.enabled || false, sc.name, undefined, (enabled) => upsert({ enabled }), () => h && removeList(sc.key, h.id), fields, { deleteDisabled: !h, deleteLabel: `Delete ${sc.name} header` })}
     {/each}
   </div>
 {:else if kind === 'csp'}
@@ -263,9 +266,9 @@
     <span class="mr-auto font-medium text-foreground tabular-nums">{autoOffLabel(group.autoOffAt, now)}</span>
     <div class="inline-flex items-center gap-[6px]">
       {#each [15, 30, 60] as m (m)}
-        <Button kind="secondary" size="sm" onclick={() => patchGroup({ autoOffAt: Date.now() + m * 60_000 })}>{m}m</Button>
+        <Button kind="secondary" size="sm" onclick={() => onchange(setProfileTimer(group, Date.now() + m * 60_000))}>{m}m</Button>
       {/each}
-      <Button kind="ghost" size="sm" onclick={() => patchGroup({ autoOffAt: undefined })}>Off</Button>
+      <Button kind="ghost" size="sm" onclick={() => onchange(setProfileTimer(group, undefined))}>Off</Button>
     </div>
   </div>
 {/if}

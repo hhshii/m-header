@@ -3,6 +3,85 @@ import { ck, dom, flt, hdr, mkState, rdr } from './test-helpers';
 import { validateHeaderState } from './validation';
 
 describe('validateHeaderState', () => {
+  it('allows Chrome RE2 flags and host or port references in redirect templates', () => {
+    const redirects = [
+      rdr('https://www.\\1/\\2', {
+        sourcePattern: '(?i)^https://([a-z.]+)/(.*)$',
+        sourceType: 'regex',
+      }),
+      rdr('https://\\1:\\2/', { id: 'port', sourcePattern: '^http://([^:]+):([0-9]+)/' }),
+    ];
+    expect(validateHeaderState(mkState({ redirects }))).toEqual([]);
+  });
+
+  it('skips validation of expired profiles until they are enabled again', () => {
+    const invalid = { requestHeaders: [hdr('Bad Name')] };
+    expect(validateHeaderState(mkState({ ...invalid, autoOffAt: Date.now() - 1 }))).toEqual([]);
+    expect(validateHeaderState(mkState(invalid))).toHaveLength(1);
+  });
+
+  it('validates redirect URLs even for regex sources and accepts captures in the hostname', () => {
+    const source = {
+      sourcePattern: '^https://([a-z]+)\\.example/(.*)$',
+      sourceType: 'regex',
+    } as const;
+    const issues = validateHeaderState(
+      mkState({
+        redirects: [
+          rdr('https://\\1.test/\\2', source),
+          rdr('https://', { ...source, id: 'empty-host' }),
+          rdr('https://bad host/path', { ...source, id: 'bad-host' }),
+          rdr('https://test.org/\\3', { ...source, id: 'no-group' }),
+          rdr('https://test.org/\\1', { sourcePattern: 'old', id: 'plain' }),
+          rdr('https://test.org/\npath', { ...source, id: 'control' }),
+        ],
+      }),
+    );
+    expect(issues.map((issue) => issue.itemId)).toEqual([
+      'empty-host',
+      'bad-host',
+      'no-group',
+      'plain',
+      'control',
+    ]);
+  });
+
+  it('uses enabled URL filters when a redirect has no source, including regex mode', () => {
+    const redirects = [rdr('https://test.org/\\1', { sourceType: 'regex', sourcePattern: '' })];
+    const filters = [flt('^https://old/(.*)$'), flt('old', { enabled: false, id: 'off' })];
+    expect(validateHeaderState(mkState({ redirects, filters }))).toEqual([]);
+    for (const extra of [flt('old'), flt('^https://old/')]) {
+      expect(
+        validateHeaderState(mkState({ redirects, filters: [...filters, extra] })),
+      ).toMatchObject([{ itemId: 'r1' }]);
+    }
+    expect(validateHeaderState(mkState({ redirects }))).toMatchObject([{ itemId: 'r1' }]);
+  });
+
+  it('reports unsupported URL patterns on the original row before applying rules', () => {
+    const issues = validateHeaderState(
+      mkState({
+        filters: [
+          flt('café'),
+          flt('||*example.com', { id: 'domain-anchor' }),
+          flt('^https://例子/', { id: 'regex' }),
+          flt('||example.com^', { id: 'ok' }),
+        ],
+        redirects: [
+          rdr('https://test.org/', { sourcePattern: '例子' }),
+          rdr('https://test.org/', { id: 'bad-source', sourcePattern: '^(' }),
+        ],
+      }),
+    );
+    expect(issues.map((issue) => issue.itemId)).toEqual([
+      'f1',
+      'domain-anchor',
+      'regex',
+      'r1',
+      'bad-source',
+    ]);
+  });
+
   it('returns row-addressable errors for invalid headers, regex filters, domains, and redirects', () => {
     const issues = validateHeaderState(
       mkState({

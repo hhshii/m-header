@@ -1,6 +1,12 @@
 import { isRequestHeaderAppendSupported } from './dnr';
 import { isRegexFilterTarget } from './regex-filters';
-import type { HeaderState, RequestHeaderEntry } from './types';
+import {
+  isProfileEnabled,
+  type FilterMatchType,
+  type HeaderState,
+  type RequestHeaderEntry,
+} from './types';
+import { isValidRedirectTarget } from './url-patterns';
 import { CONTROL_CHARS } from './utils';
 
 export type ValidationIssue = { groupId: string; itemId: string; message: string };
@@ -9,11 +15,11 @@ const TOKEN_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const CSP_DIRECTIVE = /^[a-z][a-z0-9-]*$/i;
 const DOMAIN = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
 
-export function validateHeaderState(state: HeaderState): ValidationIssue[] {
+export function validateHeaderState(state: HeaderState, now = Date.now()): ValidationIssue[] {
   const issues: ValidationIssue[] = [];
 
   for (const group of state.groups) {
-    if (!group.enabled) continue;
+    if (!isProfileEnabled(group, now)) continue;
     const push = (itemId: string, message: string) =>
       issues.push({ groupId: group.id, itemId, message });
 
@@ -42,12 +48,11 @@ export function validateHeaderState(state: HeaderState): ValidationIssue[] {
     checkHeaders(group.requestHeaders, 'request');
     checkHeaders(group.responseHeaders, 'response');
 
+    const enabledFilters = group.filters.filter((f) => f.enabled && f.pattern.trim());
     for (const f of group.filters) {
       if (!f.enabled) continue;
-      if (!f.pattern.trim()) push(f.id, 'Enter a URL pattern.');
-      else if (isRegexFilterTarget(f.pattern, f.matchType) && !isValidRegex(f.pattern)) {
-        push(f.id, 'Enter a valid regular expression.');
-      }
+      const error = patternError(f.pattern.trim(), f.matchType, 'URL filter');
+      if (error) push(f.id, error);
     }
 
     for (const f of group.domainFilters || []) {
@@ -60,12 +65,28 @@ export function validateHeaderState(state: HeaderState): ValidationIssue[] {
 
     for (const r of group.redirects) {
       if (!r.enabled) continue;
-      if (!isHttpUrlOrRegexSub(r.targetUrl, r.sourceType))
+      const source = r.sourcePattern?.trim();
+      const error = source && patternError(source, r.sourceType, 'Redirect source');
+      if (!isValidRedirectTarget(r.targetUrl)) {
         push(r.id, 'Enter an absolute HTTP URL.');
-      else if (r.sourceType === 'regex' && (!r.sourcePattern || !isValidRegex(r.sourcePattern))) {
-        push(r.id, 'Enter a valid source regular expression.');
-      } else if (!r.sourcePattern?.trim() && !group.filters.some((f) => f.enabled)) {
+      } else if (error) {
+        push(r.id, error);
+      } else if (!source && !enabledFilters.length) {
         push(r.id, 'Add a source pattern or an enabled URL filter.');
+      } else if (r.targetUrl.includes('\\')) {
+        let required = 0;
+        for (const match of r.targetUrl.matchAll(/\\([0-9])/g)) {
+          required = Math.max(required, Number(match[1]));
+        }
+        const patterns = source ? [{ pattern: source, matchType: r.sourceType }] : enabledFilters;
+        if (
+          patterns.some(
+            (f) =>
+              !isRegexFilterTarget(f.pattern, f.matchType) || captureCount(f.pattern) < required,
+          )
+        ) {
+          push(r.id, 'Use only capture references available in every matching regex.');
+        }
       }
     }
 
@@ -91,22 +112,28 @@ export function validateHeaderState(state: HeaderState): ValidationIssue[] {
   return issues;
 }
 
-function isValidRegex(value: string): boolean {
-  try {
-    new RegExp(value);
-    return true;
-  } catch {
-    return false;
+function patternError(pattern: string, type: FilterMatchType | undefined, label: string) {
+  if (!pattern) return 'Enter a URL pattern.';
+  if (/[^\x20-\x7e]/.test(pattern))
+    return label + ' must use ASCII. Encode international hosts and URL characters.';
+  if (!isRegexFilterTarget(pattern, type)) {
+    if (pattern.startsWith('||*')) return label + ' cannot start with ||*.';
+    return;
+  }
+  if (captureCount(pattern) < 0) {
+    return label + ' must be a valid regular expression.';
   }
 }
 
-function isHttpUrlOrRegexSub(value: string, type?: string): boolean {
-  const trimmed = value.trim();
-  if (type === 'regex' && /^https?:\/\//i.test(trimmed)) return true;
+function captureCount(pattern: string): number {
+  // Check grouping locally. Chrome's isRegexSupported makes the final RE2 decision.
+  const compatible = pattern
+    .replace(/\(\?[imsU-]+([:)])/g, (_, end) => (end === ':' ? '(?:' : '(?:)'))
+    .replaceAll('(?P<', '(?<');
   try {
-    const protocol = new URL(trimmed).protocol;
-    return protocol === 'http:' || protocol === 'https:';
+    // Match the empty alternative immediately, retaining every capture slot.
+    return (new RegExp('|' + compatible).exec('')?.length ?? 1) - 1;
   } catch {
-    return false;
+    return -1;
   }
 }

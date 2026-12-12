@@ -11,16 +11,28 @@ if (!existsSync(resolve(distDir, 'manifest.json'))) {
   process.exit(1);
 }
 
+const testBrowser =
+  process.env.GHC_CHROME_APP?.trim() ||
+  ['/Applications/Google Chrome for Testing.app', '/Applications/Chromium.app'].find((path) =>
+    existsSync(path),
+  );
+// Branded Chrome 137+ ignores --load-extension.
+if (!testBrowser) {
+  console.log(
+    `In Google Chrome, enable Developer mode and use Load unpacked to select ${distDir}.`,
+  );
+}
 mkdirSync(profileDir, { recursive: true });
 spawn(
   'open',
   [
     '-na',
-    'Google Chrome',
+    testBrowser || 'Google Chrome',
     '--args',
     `--user-data-dir=${profileDir}`,
-    `--disable-extensions-except=${distDir}`,
-    `--load-extension=${distDir}`,
+    ...(testBrowser
+      ? [`--disable-extensions-except=${distDir}`, `--load-extension=${distDir}`]
+      : []),
     'chrome://extensions/',
   ],
   { stdio: 'inherit' },
