@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { hostToUrlRegex } from '@/lib/browser-scope';
-import { dom, flt, hdr } from '@/lib/test-helpers';
+import { dom, flt, hdr, mkState, rdr } from '@/lib/test-helpers';
 import { DEFAULT_RESOURCE_TYPES } from '@/lib/types';
 import {
   createFilter,
@@ -13,10 +13,97 @@ import {
   pluralize,
   removeGroup,
   setAllGroupsEnabled,
+  setProfileTimer,
   sortHeaders,
+  upsertNamedHeader,
 } from './editor-utils';
 
 describe('Svelte editor utilities', () => {
+  it('edits only the cookie header shown by a shortcut', () => {
+    const first = hdr('set-cookie', 'a=1');
+    const second = hdr('Set-Cookie', 'b=2', { id: 'h2', operation: 'append' });
+    expect(upsertNamedHeader([first, second], 'Set-Cookie', { value: 'a=3' })).toEqual([
+      { ...first, name: 'Set-Cookie', value: 'a=3' },
+      second,
+    ]);
+  });
+
+  it('reactivates expired profiles without clearing future timers', () => {
+    const now = Date.now();
+    const expired = { ...createGroup(1), autoOffAt: now - 100, requestHeaders: [hdr('X-Env')] };
+    const scheduled = { ...createGroup(2), autoOffAt: now + 60_000 };
+    const state = mkState([expired, scheduled]);
+    for (const resumed of [enableOnlyGroup(state, expired.id), setAllGroupsEnabled(state, true)]) {
+      expect(resumed.groups[0].autoOffAt).toBeUndefined();
+      expect(resumed.groups[1].autoOffAt).toBe(scheduled.autoOffAt);
+    }
+  });
+
+  it('keeps expired or manually paused profiles off when editing their timers', () => {
+    const expired = { ...createGroup(1), autoOffAt: Date.now() - 100 };
+    const paused = { ...createGroup(2), enabled: false };
+    for (const profile of [expired, paused]) {
+      expect(setProfileTimer(profile, undefined).enabled).toBe(false);
+      expect(setProfileTimer(profile, Date.now() + 60_000).enabled).toBe(false);
+    }
+    expect(setProfileTimer(createGroup(3), Date.now() + 60_000).enabled).toBe(true);
+  });
+
+  it('previews explicit redirect sources independently of profile URL filters', () => {
+    const tab = { url: 'https://example.com/users', hostname: 'example.com' };
+    const redirect = rdr('https://example.com/target', { sourcePattern: '/users' });
+    expect(
+      evaluateTabMatch(mkState({ redirects: [redirect], filters: [flt('/other')] }), tab).kind,
+    ).toBe('matched');
+    expect(
+      evaluateTabMatch(mkState({ redirects: [{ ...redirect, sourcePattern: '/other' }] }), tab)
+        .kind,
+    ).toBe('unmatched');
+    const mixed = mkState({
+      requestHeaders: [hdr('X-Env')],
+      redirects: [{ ...redirect, sourcePattern: '/other' }],
+    });
+    expect(evaluateTabMatch(mixed, tab).kind).toBe('matched');
+  });
+
+  it('requires both request and page domain constraints for a page URL preview', () => {
+    const state = mkState({
+      requestHeaders: [hdr('X-Env')],
+      domainFilters: [dom('api.example.com'), dom('app.example.com', { id: 'd2', target: 'tab' })],
+    });
+    const tab = { url: 'https://api.example.com/', hostname: 'api.example.com' };
+    expect(evaluateTabMatch(state, tab).kind).toBe('unmatched');
+  });
+
+  it.each([
+    ['||example.com^v1/*|', 'matched'],
+    ['|https://api.example.com/*/users|', 'matched'],
+    ['||example.com/users', 'unmatched'],
+    ['example.com^', 'matched'],
+    ['users|', 'matched'],
+    ['.com|', 'unmatched'],
+    ['fragment', 'unmatched'],
+  ])('previews Chrome URL pattern %s', (pattern, expected) => {
+    const tab = { url: 'https://api.example.com/v1/users#fragment', hostname: 'api.example.com' };
+    const state = mkState({ requestHeaders: [hdr('X-Env')], filters: [flt(pattern)] });
+    expect(evaluateTabMatch(state, tab).kind).toBe(expected);
+  });
+
+  it('previews leading RE2 case flags and named captures', () => {
+    const tab = { url: 'https://api.example.com/TEST', hostname: 'api.example.com' };
+    const match = (pattern: string) =>
+      evaluateTabMatch(
+        mkState({
+          requestHeaders: [hdr('X-Env')],
+          filters: [flt(pattern, { matchType: 'regex' })],
+        }),
+        tab,
+      ).kind;
+    expect(match('(?i)/(?P<word>test)$')).toBe('matched');
+    expect(match('(?-i)/test$')).toBe('unmatched');
+    expect(match('(?-i)/TEST$')).toBe('matched');
+  });
+
   it('creates, duplicates, toggles, and removes profiles cleanly', () => {
     expect(createGroup(3)).toMatchObject({
       name: 'Profile 3',

@@ -44,7 +44,7 @@ bun run build
 
 打开 `chrome://extensions`，启用 **开发者模式**，选择 **加载已解压的扩展程序**，然后选中生成的 `dist/` 目录。
 
-运行 `bun run dev:ext` 可在文件变动后重新构建。每次构建后，在 `chrome://extensions` 中重新加载扩展。macOS 上也可以运行 `bun run debug:ext`，构建扩展并在隔离的 Chrome 用户配置中打开。
+运行 `bun run dev:ext` 可在文件变动后重新构建。每次构建后，在 `chrome://extensions` 中重新加载扩展。macOS 上也可以运行 `bun run debug:ext` 构建扩展并打开独立浏览器配置。Chrome for Testing 和 Chromium 会自动加载扩展。使用 Google Chrome 时，请选择 **加载已解压的扩展程序**。
 
 ```sh
 bun run check && bun run test && bun run build

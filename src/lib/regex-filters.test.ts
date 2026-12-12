@@ -10,6 +10,21 @@ import {
 import { flt, mkGroup, mkState, rdr } from './test-helpers';
 
 describe('regex-filters', () => {
+  it('checks legacy caret-prefixed redirect sources with the same mode as compilation', async () => {
+    const check = vi
+      .fn<RegexSupportChecker>()
+      .mockResolvedValue({ isSupported: false, reason: 'syntaxError' });
+    const state = mkState({
+      redirects: [rdr('https://new.example/\\1', { sourcePattern: '^https://old/(?!x)(.*)$' })],
+    });
+    expect(await validateChromeRegexes(state, check)).toContain('not supported by Chrome');
+    expect(check).toHaveBeenCalledExactlyOnceWith({
+      regex: '^https://old/(?!x)(.*)$',
+      isCaseSensitive: false,
+      requireCapturing: true,
+    });
+  });
+
   it('combines, collects, and chunks regex patterns per Chrome limits', async () => {
     expect([
       combineRegexPatterns([]),

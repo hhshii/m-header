@@ -1,20 +1,24 @@
-import { combineRegexPatterns, isRegexFilterTarget } from './regex-filters';
-import type {
-  CookieEntry,
-  HeaderGroup,
-  HeaderState,
-  RequestHeaderEntry,
-  UrlFilter,
-  UrlRedirect,
+import { isRegexFilterTarget, usesRegexSubstitution } from './regex-filters';
+import {
+  isProfileEnabled,
+  type CookieEntry,
+  type HeaderGroup,
+  type HeaderState,
+  type RequestHeaderEntry,
+  type UrlFilter,
+  type UrlRedirect,
 } from './types';
+import { isValidRedirectTarget } from './url-patterns';
 import { CONTROL_CHARS } from './utils';
 
 type HeaderTarget = 'request' | 'response';
+const MAX_REGEX_RULES = 1000;
 type CompiledFilter = { kind: 'url' | 'regex'; pattern: string };
 export type DynamicValueContext = { now?: number; uuid?: () => string; random?: () => number };
 export type RuleCompilationContext = DynamicValueContext & {
   tabIdsByGroup?: Record<string, number[]>;
   regexFiltersByGroup?: Record<string, string[]>;
+  appendRegexes?: Record<string, string>;
 };
 
 const REQUEST_APPEND_HEADERS = new Set(
@@ -44,12 +48,16 @@ export function resolveDynamicValues(value: string, ctx: DynamicValueContext = {
     utc_date: () => now.toUTCString(),
     ip_v4: () => Array.from({ length: 4 }, () => Math.floor(rnd() * 256)).join('.'),
   };
-  return value.replace(/\{\{([a-z0-9_]+)\}\}/gi, (t, n: string) => map[n.toLowerCase()]?.() ?? t);
+  return value.replace(/\{\{([a-z0-9_]+)\}\}/gi, (token, name: string) => {
+    const key = name.toLowerCase();
+    return Object.hasOwn(map, key) ? map[key]() : token;
+  });
 }
 
 const isGroupActive = (g: HeaderGroup, now: number) =>
-  g.enabled && g.resourceTypes.length > 0 && !(g.autoOffAt && g.autoOffAt <= now);
-const priority = (gi: number, off: number) => Math.max(1, 10_000_000 - gi * 10_000 - off);
+  isProfileEnabled(g, now) && g.resourceTypes.length > 0;
+const groupEntry = <T>(entries: Record<string, T> | undefined, id: string) =>
+  entries && Object.hasOwn(entries, id) ? entries[id] : undefined;
 const isUsableHeader = (h: RequestHeaderEntry, t: HeaderTarget) =>
   h.enabled &&
   Boolean(h.name.trim()) &&
@@ -62,17 +70,7 @@ const isUsableCookie = (c: CookieEntry) =>
   Boolean(c.name.trim()) &&
   !CONTROL_CHARS.test(c.value) &&
   !CONTROL_CHARS.test(c.attributes);
-const isUsableRedirect = (r: UrlRedirect) => {
-  if (!r.enabled) return false;
-  const t = r.targetUrl.trim();
-  if (/^https?:\/\//i.test(t) && r.targetUrl.includes('\\')) return true;
-  try {
-    const p = new URL(t).protocol;
-    return p === 'http:' || p === 'https:';
-  } catch {
-    return false;
-  }
-};
+const isUsableRedirect = (r: UrlRedirect) => r.enabled && isValidRedirectTarget(r.targetUrl);
 const compileFilter = (pattern: string, matchType?: UrlFilter['matchType']): CompiledFilter => {
   const p = pattern.trim();
   return { kind: isRegexFilterTarget(p, matchType) ? 'regex' : 'url', pattern: p };
@@ -92,16 +90,18 @@ export function compileDynamicRules(
   ctx: RuleCompilationContext = {},
 ): chrome.declarativeNetRequest.Rule[] {
   const rules: chrome.declarativeNetRequest.Rule[] = [];
+  const optionalRegexGroups = new Set<string>();
   const now = ctx.now ?? Date.now();
   const resolveHdr = (h: RequestHeaderEntry) =>
     h.operation === 'remove' ? h : { ...h, value: resolveDynamicValues(h.value, ctx) };
 
-  state.groups.forEach((g, gi) => {
+  // Assign priorities in profile order, regardless of how many profiles are paused.
+  let priority = 10_000_000;
+  state.groups.forEach((g) => {
     if (!isGroupActive(g, now)) return;
-    const base = buildBaseCondition(g, ctx.tabIdsByGroup?.[g.id]);
+    const base = buildBaseCondition(g, groupEntry(ctx.tabIdsByGroup, g.id));
     if (!base) return;
-    const filters = buildFilterTargets(g.filters, ctx.regexFiltersByGroup?.[g.id]);
-    const targets = filters.length ? filters : [undefined];
+    const filters = buildFilterTargets(g.filters, groupEntry(ctx.regexFiltersByGroup, g.id));
     const reqLayers = partitionLayers(
       [
         ...g.requestHeaders.map(resolveHdr),
@@ -118,11 +118,23 @@ export function compileDynamicRules(
       'response',
     );
 
+    const hasAppend = [...reqLayers, ...resLayers].some((layer) =>
+      layer.some((header) => header.operation === 'append'),
+    );
+    const appendRegex = groupEntry(ctx.appendRegexes, g.id);
+    if (appendRegex && filters.every((f) => f.kind === 'url')) optionalRegexGroups.add(g.id);
+    const headerFilters: CompiledFilter[] =
+      hasAppend && appendRegex
+        ? [{ kind: 'regex', pattern: appendRegex }]
+        : hasAppend
+          ? removeContainedFilters(filters)
+          : filters;
+    const targets = headerFilters.length ? headerFilters : [undefined];
     for (let i = 0; i < Math.max(reqLayers.length, resLayers.length); i += 1) {
       for (const f of targets) {
         rules.push({
           id: rules.length + 1,
-          priority: priority(gi, i),
+          priority: priority--,
           action: {
             type: 'modifyHeaders',
             ...(reqLayers[i]?.length ? { requestHeaders: reqLayers[i] } : {}),
@@ -133,16 +145,21 @@ export function compileDynamicRules(
       }
     }
 
-    g.redirects.filter(isUsableRedirect).forEach((r, ri) => {
-      const rTargets = r.sourcePattern?.trim()
-        ? [compileFilter(r.sourcePattern, r.sourceType)]
-        : filters;
+    g.redirects.filter(isUsableRedirect).forEach((r) => {
+      const substitute = usesRegexSubstitution(r);
+      let rTargets = filters;
+      if (r.sourcePattern?.trim()) {
+        rTargets = [compileFilter(r.sourcePattern, r.sourceType)];
+      } else if (substitute) {
+        // Alternation would renumber capture groups in every pattern after the first.
+        rTargets = buildFilterTargets(g.filters);
+      }
       const url = r.targetUrl.trim();
       for (const f of rTargets) {
-        const rxSub = f.kind === 'regex' && (r.sourceType === 'regex' || /\\[0-9]/.test(url));
+        const rxSub = f.kind === 'regex' && substitute;
         rules.push({
           id: rules.length + 1,
-          priority: priority(gi, 5_000 + ri),
+          priority: priority--,
           action: { type: 'redirect', redirect: rxSub ? { regexSubstitution: url } : { url } },
           condition: withFilter(f, base),
         });
@@ -150,6 +167,17 @@ export function compileDynamicRules(
     });
   });
 
+  // A union of plain URL filters is optional. Preserve the original filters
+  // when it would push a dynamic or session rule set above the regex quota.
+  if (optionalRegexGroups.size && rules.length > MAX_REGEX_RULES) {
+    const regexRules = rules.filter((rule) => rule.condition.regexFilter);
+    const sessionCount = regexRules.filter((rule) => rule.condition.tabIds).length;
+    if (Math.max(sessionCount, regexRules.length - sessionCount) > MAX_REGEX_RULES) {
+      const appendRegexes = { ...ctx.appendRegexes };
+      for (const id of optionalRegexGroups) delete appendRegexes[id];
+      return compileDynamicRules(state, { ...ctx, appendRegexes });
+    }
+  }
   return rules;
 }
 
@@ -160,7 +188,7 @@ export function countEnabledGroupRules(
   const now = typeof arg === 'number' ? arg : (arg.now ?? Date.now());
   const tabs = typeof arg === 'number' ? undefined : arg.tabIdsByGroup;
   if (!isGroupActive(g, now)) return 0;
-  if (tabs !== undefined && resolveGroupTabIds(g, tabs[g.id])?.length === 0) return 0;
+  if (tabs !== undefined && resolveGroupTabIds(g, groupEntry(tabs, g.id))?.length === 0) return 0;
   const hasFilters = g.filters.some(isUsableFilter);
   return (
     countEnabledHeaderEntries(g.requestHeaders, 'request') +
@@ -207,21 +235,39 @@ function partitionLayers(
 }
 
 function buildFilterTargets(filters: UrlFilter[], resolvedRegex?: string[]): CompiledFilter[] {
-  const usable = filters.filter(isUsableFilter).map((f) => compileFilter(f.pattern, f.matchType));
-  const rxUnique = [...new Set(usable.filter((f) => f.kind === 'regex').map((f) => f.pattern))];
-  const rxList = resolvedRegex?.length
-    ? resolvedRegex
-    : rxUnique.length
-      ? [combineRegexPatterns(rxUnique)]
-      : [];
+  const targets: CompiledFilter[] = [];
   const seen = new Set<string>();
-  let addedRx = false;
-  return usable.flatMap((f) => {
-    if (f.kind === 'regex')
-      return addedRx
-        ? []
-        : ((addedRx = true), rxList.map((pattern) => ({ kind: 'regex' as const, pattern })));
-    return seen.has(f.pattern) ? [] : (seen.add(f.pattern), [f]);
+  for (const filter of filters) {
+    if (!isUsableFilter(filter)) continue;
+    const target = compileFilter(filter.pattern, filter.matchType);
+    const useChunks = target.kind === 'regex' && resolvedRegex?.length;
+    const pattern = target.kind === 'url' ? target.pattern.toLowerCase() : target.pattern;
+    const key = useChunks ? 'chunks' : target.kind + ':' + pattern;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (useChunks) {
+      for (const pattern of resolvedRegex) targets.push({ kind: 'regex', pattern });
+    } else {
+      targets.push(target);
+    }
+  }
+  return targets;
+}
+
+// DNR applies every matching append rule, even for alternatives in one profile.
+function removeContainedFilters(filters: CompiledFilter[]): CompiledFilter[] {
+  if (filters.length < 2) return filters;
+  const wildcard = filters.find((filter) => filter.kind === 'url' && /^\*+$/.test(filter.pattern));
+  if (wildcard) return [wildcard];
+  const literals = filters
+    .filter((filter) => filter.kind === 'url' && !/[|*^]/.test(filter.pattern))
+    .map((filter) => filter.pattern.toLowerCase());
+  return filters.filter((filter) => {
+    if (filter.kind !== 'url') return true;
+    const pattern = filter.pattern.toLowerCase();
+    return !literals.some(
+      (literal) => literal.length < pattern.length && pattern.includes(literal),
+    );
   });
 }
 

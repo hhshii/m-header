@@ -8,8 +8,14 @@ import {
   resolveDynamicValues,
 } from './dnr';
 import { ck, dom, flt, hdr, mkGroup, mkState, rdr } from './test-helpers';
+import { resolveRegexFiltersByGroup, resolveAppendRegexes } from './regex-filters';
 
 describe('resolveDynamicValues', () => {
+  it('treats names inherited from Object as unknown tokens', () => {
+    const value = '{{constructor}} {{__proto__}}';
+    expect(resolveDynamicValues(value)).toBe(value);
+  });
+
   it('resolves supported tokens deterministically and leaves unknown tokens visible', () => {
     expect(
       resolveDynamicValues(
@@ -23,7 +29,143 @@ describe('resolveDynamicValues', () => {
 });
 
 describe('compileDynamicRules', () => {
-  it('builds rules per URL filter, combines regex filters, and expands resolved regex chunks', () => {
+  it('keeps native URL filters when merging them would exceed the regex quota', () => {
+    const existing = Array.from({ length: 1000 }, (_, i) =>
+      mkGroup({
+        id: 'rx-' + i,
+        requestHeaders: [hdr('X-Test')],
+        filters: [flt('^https://test/' + i)],
+      }),
+    );
+    const extra = mkGroup({
+      id: 'extra',
+      requestCookies: [ck('once')],
+      filters: [flt('first'), flt('second', { id: 'f2' })],
+    });
+    const rules = compileDynamicRules(mkState([...existing, extra]), {
+      appendRegexes: { extra: '(?:first)|(?:second)' },
+    });
+    expect(rules.filter((rule) => rule.condition.regexFilter)).toHaveLength(1000);
+    expect(rules.slice(-2).map((rule) => rule.condition.urlFilter)).toEqual(['first', 'second']);
+  });
+
+  it('appends only once across mixed Chrome URL and regex filters without widening the match', async () => {
+    const state = mkState({
+      requestCookies: [ck('once', '1')],
+      filters: [
+        flt('||test.example^', { matchType: 'contains' }),
+        flt('^https://test\\.example/mixed', { id: 'regex' }),
+        flt('|https://other.example/a*b|', { id: 'url' }),
+      ],
+    });
+    const appendRegexes = await resolveAppendRegexes(state, async () => ({ isSupported: true }));
+    const rules = compileDynamicRules(state, { appendRegexes });
+    expect(rules).toHaveLength(1);
+    const pattern = new RegExp(rules[0].condition.regexFilter!, 'i');
+    expect(pattern.test('https://test.example/mixed')).toBe(true);
+    expect(pattern.test('https://sub.test.example:4000/')).toBe(true);
+    expect(pattern.test('https://test.example.org/mixed')).toBe(false);
+    expect(pattern.test('https://unrelated.org/test.example/')).toBe(false);
+    expect(pattern.test('https://other.example/axxb')).toBe(true);
+    expect(pattern.test('https://other.example/axxbc')).toBe(false);
+    const rejected = await resolveAppendRegexes(state, async () => ({ isSupported: false }));
+    expect(compileDynamicRules(state, { appendRegexes: rejected })).toHaveLength(3);
+  });
+
+  it('does not append twice for duplicate or contained URL filters', () => {
+    const rules = compileDynamicRules(
+      mkState({
+        requestHeaders: [hdr('Cookie', 'debug=1', { operation: 'append' })],
+        filters: [
+          flt('||api.example.com/users', { id: 'narrow' }),
+          flt('example.com', { id: 'broad' }),
+          flt('EXAMPLE.COM', { id: 'same' }),
+          flt('other.test', { id: 'other' }),
+        ],
+      }),
+    );
+    expect(rules.map((rule) => rule.condition.urlFilter)).toEqual(['example.com', 'other.test']);
+  });
+
+  it('applies an append only once when a wildcard already covers all requests', () => {
+    const rules = compileDynamicRules(
+      mkState({
+        responseCookies: [ck('session')],
+        filters: [flt('^https://first/'), flt('*', { id: 'all' })],
+      }),
+    );
+    expect(rules.map((rule) => rule.condition.urlFilter)).toEqual(['*']);
+  });
+
+  it('skips malformed redirect targets in previews and rule counts', () => {
+    const state = mkState({
+      redirects: [
+        rdr('https://invalid host/\\1', {
+          sourcePattern: '^https://first/(.*)$',
+          sourceType: 'regex',
+        }),
+      ],
+    });
+    expect(compileDynamicRules(state)).toEqual([]);
+    expect(countEnabledRules(state)).toBe(0);
+  });
+
+  it('only combines regex filters after Chrome has accepted the combined pattern', async () => {
+    const state = mkState({
+      requestHeaders: [hdr('X-Test')],
+      filters: [flt('^https://first/'), flt('^https://second/', { id: 'f2' })],
+    });
+    expect(compileDynamicRules(state).map((rule) => rule.condition.regexFilter)).toEqual([
+      '^https://first/',
+      '^https://second/',
+    ]);
+    const regexFiltersByGroup = await resolveRegexFiltersByGroup(state, async () => ({
+      isSupported: true,
+    }));
+    expect(compileDynamicRules(state, { regexFiltersByGroup })).toHaveLength(1);
+  });
+
+  it('handles profile IDs inherited from Object when no regex chunks were needed', () => {
+    const state = mkState({
+      id: 'constructor',
+      requestHeaders: [hdr('X-Test')],
+      filters: [flt('^https://first/')],
+    });
+    const [rule] = compileDynamicRules(state, { regexFiltersByGroup: {} });
+    expect(rule.condition.regexFilter).toBe('^https://first/');
+  });
+
+  it('preserves capture numbering for redirects that inherit multiple URL patterns', async () => {
+    const patterns = ['^https://first/(.*)$', '^https://second/(.*)$'];
+    const state = mkState({
+      requestHeaders: [hdr('X-Test')],
+      filters: patterns.map((pattern, index) => flt(pattern, { id: String(index) })),
+      redirects: [rdr('https://new.example/\\1')],
+    });
+    const regexFiltersByGroup = await resolveRegexFiltersByGroup(state, async () => ({
+      isSupported: true,
+    }));
+    const rules = compileDynamicRules(state, { regexFiltersByGroup });
+    const redirects = rules.filter((rule) => rule.action.type === 'redirect');
+    expect(redirects.map((rule) => rule.condition.regexFilter)).toEqual(patterns);
+    expect(redirects.map((rule) => rule.action.redirect?.regexSubstitution)).toEqual([
+      'https://new.example/\\1',
+      'https://new.example/\\1',
+    ]);
+    expect(rules.filter((rule) => rule.action.type === 'modifyHeaders')).toHaveLength(1);
+  });
+
+  it('preserves precedence after many paused profiles', () => {
+    const state = mkState([
+      ...Array.from({ length: 1000 }, (_, i) => mkGroup({ id: String(i), enabled: false })),
+      mkGroup({ id: 'first', requestHeaders: [hdr('X-Test', 'first')] }),
+      mkGroup({ id: 'second', requestHeaders: [hdr('X-Test', 'second')] }),
+    ]);
+    const [first, second] = compileDynamicRules(state);
+    expect(first.priority).toBeGreaterThan(second.priority!);
+  });
+
+  it('builds rules per URL filter, combines regex filters, and expands resolved regex chunks', async () => {
     const urlRules = compileDynamicRules(
       mkState({
         requestHeaders: [hdr('X-Test')],
@@ -39,12 +181,15 @@ describe('compileDynamicRules', () => {
       '|https://api.example.test/',
     ]);
 
-    const rxRules = compileDynamicRules(
-      mkState({
-        requestHeaders: [hdr('Cookie', 'debug=true', { operation: 'append' })],
-        filters: [flt('^https://example\\.com/'), flt('^https://example\\.com/api/', { id: 'f2' })],
-      }),
-    );
+    const rxState = mkState({
+      requestHeaders: [hdr('Cookie', 'debug=true', { operation: 'append' })],
+      filters: [flt('^https://example\\.com/'), flt('^https://example\\.com/api/', { id: 'f2' })],
+    });
+    const rxRules = compileDynamicRules(rxState, {
+      regexFiltersByGroup: await resolveRegexFiltersByGroup(rxState, async () => ({
+        isSupported: true,
+      })),
+    });
     expect(rxRules).toHaveLength(1);
     expect(rxRules[0].condition.regexFilter).toBe(
       '(?:^https://example\\.com/)|(?:^https://example\\.com/api/)',

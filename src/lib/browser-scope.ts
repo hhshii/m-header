@@ -1,11 +1,16 @@
-import type { BrowserScopeFilter, BrowserScopeType, HeaderState } from './types';
+import {
+  isProfileEnabled,
+  type BrowserScopeFilter,
+  type BrowserScopeType,
+  type HeaderState,
+} from './types';
 
 type QueryTabs = (query: chrome.tabs.QueryInfo) => Promise<Array<Pick<chrome.tabs.Tab, 'id'>>>;
 
 export const hasDynamicBrowserScope = (state: HeaderState): boolean =>
   state.groups.some(
     (g) =>
-      g.enabled &&
+      isProfileEnabled(g, Date.now()) &&
       (g.browserFilters || []).some(
         (f) => f.enabled && (f.type === 'window' || f.type === 'tab-group'),
       ),
@@ -17,6 +22,7 @@ export async function resolveTabIdsByGroup(
 ): Promise<Record<string, number[]>> {
   const entries = await Promise.all(
     state.groups.map(async (g) => {
+      if (!isProfileEnabled(g, Date.now())) return undefined;
       const filters = (g.browserFilters || []).filter((f) => f.enabled);
       if (!filters.length) return undefined;
       const tabIds = new Set<number>();
@@ -44,6 +50,9 @@ export async function captureCurrentBrowserScope(
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (!tab) throw new Error('No active browser tab was found.');
   if (type === 'tab') {
+    if (tab.url?.startsWith(chrome.runtime.getURL(''))) {
+      throw new Error('Open GHC from the toolbar on the tab you want to target.');
+    }
     if (typeof tab.id !== 'number') throw new Error('The active tab does not have an ID.');
     return { type, scopeId: tab.id, label: tab.title || `Tab ${tab.id}` };
   }

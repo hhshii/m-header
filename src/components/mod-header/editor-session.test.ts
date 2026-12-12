@@ -1,0 +1,146 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { deferred, flt, hdr, mkGroup, mkState, stubChromeStorage } from '@/lib/test-helpers';
+import { stringifyPortableState } from '@/lib/storage';
+import { EditorSession } from './editor-session.svelte';
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.stubGlobal('window', globalThis);
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+describe('EditorSession', () => {
+  it('follows the worker commit order when another editor saves during a local save', async () => {
+    const { storage, emitChange } = stubChromeStorage();
+    const gate = deferred<{ ok: boolean; ruleCount: number }>();
+    const sendMessage = vi.fn().mockReturnValue(gate.promise);
+    vi.stubGlobal('chrome', { storage, runtime: { sendMessage } });
+    const editor = new EditorSession();
+    await editor.initialize();
+    editor.updateActive((g) => ({ ...g, name: 'Local' }));
+    const local = editor.state;
+    editor.flush();
+    expect(sendMessage).toHaveBeenCalledOnce();
+    emitChange({ mHeaderState: { newValue: mkState({ name: 'External' }) } }, 'local');
+    expect(editor.activeGroup.name).toBe('External');
+    emitChange(
+      { mHeaderState: { newValue: { version: 2, state: local, sourceId: editor.sourceId } } },
+      'local',
+    );
+    gate.resolve({ ok: true, ruleCount: 0 });
+    await vi.advanceTimersByTimeAsync(500);
+    expect(editor.activeGroup.name).toBe('Local');
+    expect(sendMessage).toHaveBeenCalledOnce();
+    editor.destroy();
+  });
+
+  it('keeps the editor usable when the Chrome preview check fails', async () => {
+    const { storage } = stubChromeStorage({
+      mHeaderState: mkState({
+        requestHeaders: [hdr('X-Test')],
+        filters: [flt('^https://a'), flt('^https://b', { id: 'f2' })],
+      }),
+    });
+    const isRegexSupported = vi.fn().mockRejectedValue(new Error('Regex check failed'));
+    vi.stubGlobal('chrome', { storage, declarativeNetRequest: { isRegexSupported } });
+    const editor = new EditorSession();
+    await editor.initialize();
+    expect(editor.loadError).toBe('');
+    expect(editor.loaded).toBe(true);
+    editor.inspectRules();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(editor.transferMessage).toContain('Regex check failed');
+    expect(editor.transferText).toBe('');
+    editor.destroy();
+  });
+
+  it('keeps an open rules preview current and lets Undo recover displaced edits', async () => {
+    const { emitChange } = stubChromeStorage();
+    const editor = new EditorSession();
+    await editor.initialize();
+    editor.updateActive((g) => ({ ...g, name: 'Unsaved name' }));
+    editor.inspectRules();
+    await vi.advanceTimersByTimeAsync(200);
+    const next = mkState({ requestHeaders: [hdr('X-External')] });
+    emitChange({ mHeaderState: { newValue: next } }, 'local');
+    await vi.advanceTimersByTimeAsync(200);
+    expect(editor.transferText).toContain('X-External');
+    expect(editor.undoNotice?.canUndo).toBe(true);
+    editor.undo();
+    expect(editor.activeGroup.name).toBe('Unsaved name');
+    editor.destroy();
+  });
+
+  it('recovers from a failed initial read without leaving duplicate subscriptions', async () => {
+    const { local, removeListener } = stubChromeStorage({
+      mHeaderState: mkState({ name: 'Saved' }),
+    });
+    local.get.mockRejectedValueOnce(new Error('Storage unavailable'));
+    const editor = new EditorSession();
+    await editor.initialize();
+    expect(editor.loaded).toBe(false);
+    expect(editor.loadError).toContain('Storage unavailable');
+    expect(removeListener).toHaveBeenCalledOnce();
+    await editor.initialize();
+    expect(editor.loadError).toBe('');
+    expect(editor.activeGroup.name).toBe('Saved');
+    editor.destroy();
+  });
+
+  it('keeps the local browser sync choice when replacing profiles', async () => {
+    stubChromeStorage({ mHeaderState: mkState({}, { syncEnabled: false }) });
+    const editor = new EditorSession();
+    await editor.initialize();
+    editor.openImport();
+    editor.importMode = 'replace';
+    editor.transferText = stringifyPortableState(
+      mkState({ name: 'Backup' }, { syncEnabled: true }),
+    );
+    editor.applyImport();
+    expect(editor.activeGroup.name).toBe('Backup');
+    expect(editor.state.syncEnabled).toBe(false);
+    editor.updateActive((g) => ({ ...g, name: 'Edited' }));
+    expect(editor.undoNotice).toBeNull();
+    editor.undo();
+    expect(editor.activeGroup.name).toBe('Backup');
+    editor.moveGroup('missing', editor.activeGroup.id);
+    editor.redo();
+    expect(editor.activeGroup.name).toBe('Edited');
+    editor.destroy();
+  });
+
+  it('retries writing the current incomplete draft without applying it', async () => {
+    const { local, localStore } = stubChromeStorage();
+    const editor = new EditorSession();
+    await editor.initialize();
+    local.set.mockRejectedValueOnce(new Error('Out of space'));
+    editor.updateActive((g) => ({ ...g, requestHeaders: [hdr('', '')] }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(editor.saveState).toBe('error');
+    editor.retry();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(localStore.mHeaderDraft).toMatchObject({ state: editor.state });
+    expect(editor.saveState).toBe('pending');
+    expect(localStore.mHeaderState).toBeUndefined();
+    editor.destroy();
+  });
+
+  it('tracks expired timers when loading a profile after an idle period', async () => {
+    const { emitChange } = stubChromeStorage();
+    const editor = new EditorSession();
+    await editor.initialize();
+    const expiry = Date.now() + 10_000;
+    const timed = mkGroup({ requestHeaders: [hdr('X-Debug')], autoOffAt: expiry });
+    await vi.advanceTimersByTimeAsync(20_000);
+    emitChange({ mHeaderState: { newValue: mkState([timed]) } }, 'local');
+    editor.inspectRules();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(editor.clockNow).toBeGreaterThanOrEqual(expiry);
+    expect(editor.transferText).toBe('[]');
+    editor.destroy();
+  });
+});

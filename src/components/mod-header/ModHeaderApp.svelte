@@ -55,7 +55,7 @@
   import { createId } from '@/lib/utils';
   import ActionPicker, { type PickerAction } from './ActionPicker.svelte';
   import { EditorSession } from './editor-session.svelte';
-  import { createCookie, createCspDirective, createFilter, createGroup, createHeader, createRedirect, duplicateGroup, enableOnlyGroup, isNamedHeader, isResourceFilterVisible, pluralize, removeGroup, setAllGroupsEnabled, sortBy, sortHeaders, sortResourceTypes, upsertNamedHeader, type TabMatchSummary } from './editor-utils';
+  import { createCookie, createCspDirective, createFilter, createGroup, createHeader, createRedirect, duplicateGroup, enableOnlyGroup, isNamedHeader, isProfileEnabled, isResourceFilterVisible, pluralize, removeGroup, setAllGroupsEnabled, setProfileEnabled, setProfileTimer, sortBy, sortHeaders, sortResourceTypes, upsertNamedHeader, type TabMatchSummary } from './editor-utils';
   import PixelBrandMark from './PixelBrandMark.svelte';
   import RuleTables from './RuleTables.svelte';
   import WorkspaceTransferDialog from './WorkspaceTransferDialog.svelte';
@@ -90,7 +90,8 @@
   const group = $derived(session.activeGroup);
   const issues = $derived(session.issues);
   const issueList = $derived(session.issueList);
-  const anyProfileEnabled = $derived(session.state.groups.some((i) => i.enabled));
+  const anyProfileEnabled = $derived(session.state.groups.some((i) => isProfileEnabled(i, session.clockNow)));
+  const activeProfileEnabled = $derived(isProfileEnabled(group, session.clockNow));
   const canOpenOptionsPage = $derived(surface === 'popup' && typeof chrome !== 'undefined' && typeof chrome.runtime?.openOptionsPage === 'function');
   const saveStatusLabel = $derived(SAVE_LABELS[session.saveState as keyof typeof SAVE_LABELS] ?? '');
   const tabMatch = $derived(surface === 'popup' ? session.tabMatch : undefined);
@@ -126,7 +127,7 @@
     window.addEventListener('pagehide', () => session.flush(), { signal: ac.signal });
     document.addEventListener('visibilitychange', () => document.visibilityState === 'hidden' && session.flush(), { signal: ac.signal });
     window.addEventListener('keydown', (e) => {
-      if (!(e.metaKey || e.ctrlKey)) return;
+      if (!(e.metaKey || e.ctrlKey) || !session.loaded || session.actionPickerMode || session.transferMode !== 'idle') return;
       const k = e.key.toLowerCase();
       if (k === 'z' && !isEditable(e.target)) { e.preventDefault(); if (e.shiftKey) session.redo(); else session.undo(); }
       else if (k === 's') { e.preventDefault(); session.flush(); }
@@ -140,7 +141,14 @@
     themePreference = preference;
     applyThemePreference(preference);
     moreOpen = false;
-    try { await persistThemePreference(preference); } catch (e) { session.actionError = `Theme preference could not be saved: ${e instanceof Error ? e.message : String(e)}`; }
+    try {
+      await persistThemePreference(preference);
+    } catch (e) {
+      if (themePreference !== preference) return;
+      themePreference = getCachedThemePreference();
+      applyThemePreference(themePreference);
+      session.actionError = `Theme preference could not be saved: ${e instanceof Error ? e.message : String(e)}`;
+    }
   }
 
   async function changeProfile(change: () => void) {
@@ -215,8 +223,8 @@
   const addDomain = (target: DomainFilter['target'], excluded = false) => appendItem('domainFilters', { id: createId('domain'), enabled: true, domain: '', target, excluded });
   const addCookie = (t: 'request' | 'response') => appendItem(t === 'request' ? 'requestCookies' : 'responseCookies', createCookie(t === 'request' ? 'append' : 'set'));
   const addMethods = () => applyPreset((v) => ({ ...v, requestMethods: v.requestMethods?.length ? v.requestMethods : ['get'] }));
-  const addResources = () => applyPreset((v) => ({ ...v, resourceTypes: ['main_frame'] }));
-  const addAutoOff = () => { session.clockNow = Date.now(); applyPreset((v) => ({ ...v, autoOffAt: Date.now() + 30 * 60_000 })); };
+  const addResources = () => applyPreset((v) => isResourceFilterVisible(v.resourceTypes) && v.resourceTypes.length ? v : { ...v, resourceTypes: ['main_frame'] });
+  const addAutoOff = () => applyPreset((v) => setProfileTimer(v, Date.now() + 30 * 60_000));
 
   const toActions = (rows: Array<[string, string, string, PickerAction['icon'], () => void]>): PickerAction[] =>
     rows.map(([title, description, category, icon, run]) => ({ title, description, category, icon, run }));
@@ -312,10 +320,9 @@
 
     if (group.requestHeaders.some((i) => isNamedHeader(i, 'Cookie')) || group.responseHeaders.some((i) => isNamedHeader(i, 'Set-Cookie'))) list.push({
       title: 'Cookie headers', kind: 'cookie-shortcuts', badge: 'shortcut',
-      enabled: [...group.requestHeaders, ...group.responseHeaders].some((i) => i.enabled && (isNamedHeader(i, 'Cookie') || isNamedHeader(i, 'Set-Cookie'))),
+      enabled: group.requestHeaders.some((i) => i.enabled && isNamedHeader(i, 'Cookie')) || group.responseHeaders.some((i) => i.enabled && isNamedHeader(i, 'Set-Cookie')),
       onToggle: (on) => session.updateActive((v) => ({ ...v, requestHeaders: v.requestHeaders.map((i) => (isNamedHeader(i, 'Cookie') ? { ...i, enabled: on } : i)), responseHeaders: v.responseHeaders.map((i) => (isNamedHeader(i, 'Set-Cookie') ? { ...i, enabled: on } : i)) })),
       onAdd: () => session.updateActive((v) => ({ ...v, requestHeaders: upsertNamedHeader(v.requestHeaders, 'Cookie', { enabled: true }) })),
-      onSort: () => session.updateActive((v) => ({ ...v, requestHeaders: sortHeaders(v.requestHeaders), responseHeaders: sortHeaders(v.responseHeaders) })),
       onClear: () => clearSection('Cookie headers', (v) => ({ ...v, requestHeaders: v.requestHeaders.filter((i) => !isNamedHeader(i, 'Cookie')), responseHeaders: v.responseHeaders.filter((i) => !isNamedHeader(i, 'Set-Cookie')) })),
     });
 
@@ -335,9 +342,9 @@
       const scheduled = group.autoOffAt > session.clockNow;
       list.push({
         title: 'Auto off', kind: 'auto-off', enabled: scheduled, badge: scheduled ? 'scheduled' : 'expired',
-        onToggle: (on) => session.updateActive((v) => ({ ...v, autoOffAt: on ? Date.now() + 30 * 60_000 : undefined })),
+        onToggle: (on) => session.updateActive((v) => setProfileTimer(v, on ? Date.now() + 30 * 60_000 : undefined)),
         onAdd: addAutoOff,
-        onClear: () => clearSection('Auto off timer', (v) => ({ ...v, autoOffAt: undefined })),
+        onClear: () => clearSection('Auto off timer', (v) => setProfileTimer(v, undefined)),
       });
     }
 
@@ -359,6 +366,15 @@
 
 <div class:options-surface={surface === 'options'} class:popup-surface={surface === 'popup'} class="app-shell">
   <h1 class="sr-only">GHC — Global Header Control</h1>
+  {#if session.loadError}
+    <div class="absolute inset-0 z-10 flex items-center justify-center bg-background p-4">
+      <Alert class="max-w-lg" title="Could not load profiles" description={session.loadError}>
+        {#snippet action()}
+          <Button class="col-start-2 w-fit" kind="secondary" size="sm" onclick={() => void session.initialize()}>Retry</Button>
+        {/snippet}
+      </Alert>
+    </div>
+  {/if}
   <div class="app-frame" aria-hidden={session.actionPickerMode || session.transferMode !== 'idle' ? 'true' : undefined} inert={!session.loaded || session.actionPickerMode || session.transferMode !== 'idle' ? true : undefined}>
     <nav class="profile-rail" aria-label="Profiles">
       <div class="brand-mark"><PixelBrandMark interactive={surface === 'options'} /><span class="brand-title">GHC</span></div>
@@ -374,8 +390,9 @@
       <div class="profile-list" role="list">
         {#each session.state.groups as item, index (item.id)}
           {@const ruleCount = countEnabledGroupRules(item, session.clockNow)}
+          {@const enabled = isProfileEnabled(item, session.clockNow)}
           {@const groupIssues = issueList.filter((e) => e.groupId === item.id).length}
-          <div class="profile-card" class:active={item.id === session.state.activeGroupId} class:has-issues={groupIssues > 0} data-enabled={item.enabled} role="listitem" ondragover={(e) => e.preventDefault()} ondrop={(e) => session.moveGroup(e.dataTransfer?.getData('text/plain') || '', item.id)}>
+          <div class="profile-card" class:active={item.id === session.state.activeGroupId} class:has-issues={groupIssues > 0} data-enabled={enabled} role="listitem" ondragover={(e) => e.preventDefault()} ondrop={(e) => session.moveGroup(e.dataTransfer?.getData('text/plain') || '', item.id)}>
             <ContextMenu.Root>
               <ContextMenu.Trigger>
                 {#snippet child({ props })}
@@ -385,8 +402,8 @@
                     class="profile-select"
                     draggable="true"
                     aria-current={item.id === session.state.activeGroupId ? 'true' : undefined}
-                    aria-label={`${item.name}, ${item.enabled ? pluralize(ruleCount, 'active rule') : 'paused'}, profile ${index + 1} of ${session.state.groups.length}`}
-                    title={`${item.name} · ${item.enabled ? pluralize(ruleCount, 'active rule') : 'Paused'}`}
+                    aria-label={`${item.name}, ${enabled ? pluralize(ruleCount, 'active rule') : 'paused'}, profile ${index + 1} of ${session.state.groups.length}`}
+                    title={`${item.name} · ${enabled ? pluralize(ruleCount, 'active rule') : 'Paused'}`}
                     aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
                     ondragstart={(e) => e.dataTransfer?.setData('text/plain', item.id)}
                     onkeydown={(e) => onProfileKeydown(e, item, index, props.onkeydown)}
@@ -394,11 +411,11 @@
                   >
                     <span class="profile-badge-wrap">
                       <span>{index + 1}</span>
-                      <span class="profile-status-dot" class:is-enabled={item.enabled} class:is-error={groupIssues > 0} aria-hidden="true"></span>
+                      <span class="profile-status-dot" class:is-enabled={enabled} class:is-error={groupIssues > 0} aria-hidden="true"></span>
                     </span>
                     <span class="profile-copy">
                       <strong>{item.name}</strong>
-                      <span class="profile-meta">{groupIssues > 0 ? pluralize(groupIssues, 'issue') : !item.enabled ? 'Paused' : pluralize(ruleCount, 'rule')}</span>
+                      <span class="profile-meta">{groupIssues > 0 ? pluralize(groupIssues, 'issue') : !enabled ? 'Paused' : pluralize(ruleCount, 'rule')}</span>
                     </span>
                   </Button>
                 {/snippet}
@@ -407,8 +424,8 @@
                 <ContextMenu.Content data-slot="context-menu-content" class={`${MENU_CONTENT} profile-menu`} aria-label={`${item.name} quick actions`}>
                   <ContextMenu.Group>
                     <ContextMenu.Item class={MENU_ITEM} onSelect={() => void changeProfile(() => session.commit((s) => enableOnlyGroup(s, item.id)))}><CrosshairIcon size={14} /> Enable only this profile</ContextMenu.Item>
-                    <ContextMenu.Item class={MENU_ITEM} onSelect={() => session.updateGroup(item.id, (v) => ({ ...v, enabled: !item.enabled }))}>
-                      {#if item.enabled}<PowerOffIcon size={14} /> Disable profile{:else}<PowerIcon size={14} /> Enable profile{/if}
+                    <ContextMenu.Item class={MENU_ITEM} onSelect={() => session.updateGroup(item.id, (v) => setProfileEnabled(v, !enabled))}>
+                      {#if enabled}<PowerOffIcon size={14} /> Disable profile{:else}<PowerIcon size={14} /> Enable profile{/if}
                     </ContextMenu.Item>
                     <ContextMenu.Item class={MENU_ITEM} onSelect={() => appendProfile(duplicateGroup(item))}><CopyIcon size={14} /> Duplicate profile</ContextMenu.Item>
                     <ContextMenu.Item class={MENU_ITEM} data-variant="destructive" disabled={session.state.groups.length === 1} onSelect={() => deleteProfile(item.id)}><Trash2Icon size={14} /> Delete profile</ContextMenu.Item>
@@ -435,7 +452,7 @@
           <span class="flex-none text-[11px] font-medium whitespace-nowrap text-secondary-foreground" role="status" aria-live="polite">{saveStatusLabel}</span>
         {/if}
 
-        <Switch ariaLabel="Enable profile" title={group?.enabled ? 'Pause this profile' : 'Enable this profile'} checked={group?.enabled || false} onchange={(enabled) => session.updateActive((v) => ({ ...v, enabled }))} />
+        <Switch ariaLabel="Enable profile" title={activeProfileEnabled ? 'Pause this profile' : 'Enable this profile'} checked={activeProfileEnabled} onchange={(enabled) => session.updateActive((v) => setProfileEnabled(v, enabled))} />
 
         <div class="inline-flex flex-none items-center gap-[2px]">
           <Button kind="ghost" icon ariaLabel="Undo" title="Undo" disabled={!session.history.past.length} onclick={() => session.undo()}><Undo2Icon size={15} /></Button>

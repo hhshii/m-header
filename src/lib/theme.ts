@@ -13,7 +13,10 @@ export const normalizeThemePreference = (value: unknown): ThemePreference =>
 export const resolveTheme = (pref: ThemePreference, systemDark: boolean): ResolvedTheme =>
   pref === 'system' ? (systemDark ? 'dark' : 'light') : pref;
 
+let themeRevision = 0;
+
 function cacheTheme(pref: ThemePreference): void {
+  themeRevision++;
   if (typeof window === 'undefined') return;
   try {
     window.localStorage.setItem(THEME_STORAGE_KEY, pref);
@@ -44,23 +47,25 @@ export function applyThemePreference(
 
 export async function loadThemePreference(): Promise<ThemePreference> {
   if (!hasChromeStorage()) return getCachedThemePreference();
+  const revision = themeRevision;
   const pref = normalizeThemePreference(
     (await chrome.storage.local.get(THEME_STORAGE_KEY))[THEME_STORAGE_KEY],
   );
+  if (revision !== themeRevision) return getCachedThemePreference();
   cacheTheme(pref);
   return pref;
 }
 
 export async function persistThemePreference(pref: ThemePreference): Promise<void> {
-  cacheTheme(pref);
   if (hasChromeStorage()) await chrome.storage.local.set({ [THEME_STORAGE_KEY]: pref });
+  cacheTheme(pref);
 }
 
 export function subscribeThemePreference(listener: (pref: ThemePreference) => void): () => void {
   const onStorage = (e: StorageEvent) =>
     e.key === THEME_STORAGE_KEY && listener(normalizeThemePreference(e.newValue));
-  window.addEventListener('storage', onStorage);
   if (!hasChromeStorage() || !chrome.storage.onChanged) {
+    window.addEventListener('storage', onStorage);
     return () => window.removeEventListener('storage', onStorage);
   }
   const onChrome = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
@@ -70,8 +75,5 @@ export function subscribeThemePreference(listener: (pref: ThemePreference) => vo
     listener(pref);
   };
   chrome.storage.onChanged.addListener(onChrome);
-  return () => {
-    window.removeEventListener('storage', onStorage);
-    chrome.storage.onChanged.removeListener(onChrome);
-  };
+  return () => chrome.storage.onChanged.removeListener(onChrome);
 }

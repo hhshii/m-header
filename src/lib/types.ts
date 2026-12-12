@@ -98,6 +98,9 @@ export type HeaderState = {
   syncEnabled?: boolean;
 };
 
+export const isProfileEnabled = (group: HeaderGroup, now: number): boolean =>
+  group.enabled && (group.autoOffAt === undefined || group.autoOffAt > now);
+
 export type SaveResult = { ok: boolean; ruleCount: number; error?: string };
 
 export const DEFAULT_STATE: HeaderState = {

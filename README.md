@@ -44,7 +44,7 @@ bun run build
 
 Open `chrome://extensions`, turn on **Developer mode**, and select **Load unpacked**. Choose the generated `dist/` directory.
 
-Run `bun run dev:ext` to rebuild on file changes. Reload the extension in `chrome://extensions` after each rebuild. On macOS, `bun run debug:ext` builds the extension and opens it in an isolated Chrome profile.
+Run `bun run dev:ext` to rebuild on file changes. Reload the extension in `chrome://extensions` after each rebuild. On macOS, `bun run debug:ext` builds the extension and opens an isolated browser profile. Chrome for Testing and Chromium load the extension automatically. In Google Chrome, use **Load unpacked**.
 
 ```sh
 bun run check && bun run test && bun run build

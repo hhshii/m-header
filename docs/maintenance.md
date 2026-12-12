@@ -8,9 +8,11 @@
 | -------------------- | --------------------------------------------------------------------------------------------------------- |
 | `bun run dev`        | 在 Vite 开发服务器中预览 Svelte 界面。浏览器联调时使用已加载的扩展，才能访问 Chrome 扩展 API。            |
 | `bun run dev:ext`    | 监听源码改动并重新构建到 `dist/`。每次构建后，在 `chrome://extensions` 重新加载扩展，再重开弹窗或选项页。 |
-| `bun run chrome:ext` | 在 macOS 上将已有的 `dist/` 加载到隔离的 Chrome 用户目录 `.chrome-profile/`。                             |
+| `bun run chrome:ext` | 在 macOS 上用独立用户目录 `.chrome-profile/` 启动浏览器。                                                 |
 | `bun run debug:ext`  | 先构建扩展，再执行 `bun run chrome:ext`。                                                                 |
 | `bun run pack`       | 校验包和 Manifest 的版本一致性，将 `dist/` 打包为 `ghc-<version>.zip`。                                   |
+
+启动脚本优先使用 `/Applications` 下的 Chrome for Testing 或 Chromium 自动加载扩展。其他安装位置可通过 `GHC_CHROME_APP` 指定对应的 `.app` 路径。使用 Google Chrome 时，在扩展管理页手动加载 `dist/`。
 
 弹窗和选项页共用 [Svelte 编辑器](../src/components/mod-header/ModHeaderApp.svelte)。[后台 Service Worker](../src/background.ts) 将配置编译为 Chrome Declarative Net Request（DNR）规则。Chrome 根据规则修改匹配的请求。[Manifest](../public/manifest.json) 声明扩展权限。
 

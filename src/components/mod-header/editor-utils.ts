@@ -2,6 +2,7 @@ import { countEnabledGroupRules, normalizeDomain } from '@/lib/dnr';
 import { isRegexFilterTarget } from '@/lib/regex-filters';
 import {
   DEFAULT_RESOURCE_TYPES,
+  isProfileEnabled,
   RESOURCE_TYPES,
   type CookieEntry,
   type CspDirective,
@@ -13,6 +14,7 @@ import {
   type UrlFilter,
   type UrlRedirect,
 } from '@/lib/types';
+import { isValidRedirectTarget, splitUrlFilter } from '@/lib/url-patterns';
 import { createId } from '@/lib/utils';
 import { validateHeaderState } from '@/lib/validation';
 
@@ -70,14 +72,33 @@ export const duplicateGroup = (g: HeaderGroup): HeaderGroup => ({
   resourceTypes: [...g.resourceTypes],
 });
 
+export { isProfileEnabled };
+
+export const setProfileTimer = (
+  group: HeaderGroup,
+  autoOffAt: number | undefined,
+): HeaderGroup => ({
+  ...group,
+  enabled: isProfileEnabled(group, Date.now()),
+  autoOffAt,
+});
+
+export const setProfileEnabled = (group: HeaderGroup, enabled: boolean): HeaderGroup => ({
+  ...group,
+  enabled,
+  ...(enabled && group.autoOffAt !== undefined && group.autoOffAt <= Date.now()
+    ? { autoOffAt: undefined }
+    : {}),
+});
+
 export const enableOnlyGroup = (s: HeaderState, id: string): HeaderState =>
   s.groups.some((g) => g.id === id)
-    ? { ...s, activeGroupId: id, groups: s.groups.map((g) => ({ ...g, enabled: g.id === id })) }
+    ? { ...s, activeGroupId: id, groups: s.groups.map((g) => setProfileEnabled(g, g.id === id)) }
     : s;
 
 export const setAllGroupsEnabled = (s: HeaderState, enabled: boolean): HeaderState => ({
   ...s,
-  groups: s.groups.map((g) => ({ ...g, enabled })),
+  groups: s.groups.map((g) => setProfileEnabled(g, enabled)),
 });
 
 export function removeGroup(s: HeaderState, id: string): HeaderState {
@@ -169,10 +190,12 @@ export const upsertNamedHeader = (
   headers: RequestHeaderEntry[],
   name: string,
   patch: Partial<RequestHeaderEntry>,
-): RequestHeaderEntry[] =>
-  headers.some((h) => isNamedHeader(h, name))
-    ? headers.map((h) => (isNamedHeader(h, name) ? { ...h, ...patch, name } : h))
+): RequestHeaderEntry[] => {
+  const shown = headers.find((h) => isNamedHeader(h, name));
+  return shown
+    ? patchItem(headers, shown.id, { ...patch, name })
     : [...headers, { ...createHeader(name), ...patch, name }];
+};
 
 export function downloadJson(text: string): void {
   const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
@@ -192,14 +215,16 @@ export function evaluateTabMatch(
   now = Date.now(),
 ): TabMatchSummary {
   if (!tab) return { kind: 'unavailable' };
-  if (state.groups.length && state.groups.every((g) => !g.enabled)) return { kind: 'paused' };
+  if (state.groups.length && state.groups.every((g) => !isProfileEnabled(g, now)))
+    return { kind: 'paused' };
   const hostname = tab.hostname.trim().toLowerCase();
   const profileNames: string[] = [];
   let hasRules = false;
   for (const g of state.groups) {
-    if (!countEnabledGroupRules(g, now)) continue;
+    const activeCount = countEnabledGroupRules(g, now);
+    if (!activeCount) continue;
     hasRules = true;
-    if (groupMatchesTab(g, tab, hostname)) profileNames.push(g.name);
+    if (groupMatchesTab(g, tab, hostname, activeCount)) profileNames.push(g.name);
   }
   if (!hasRules) return { kind: 'no-rules' };
   return profileNames.length
@@ -207,40 +232,65 @@ export function evaluateTabMatch(
     : { kind: 'unmatched', hostname };
 }
 
-function groupMatchesTab(g: HeaderGroup, tab: ActiveTabInfo, host: string): boolean {
+function groupMatchesTab(
+  g: HeaderGroup,
+  tab: ActiveTabInfo,
+  host: string,
+  activeCount: number,
+): boolean {
   const scopes = (g.browserFilters || []).filter((f) => f.enabled);
   const ids = { tab: tab.tabId, window: tab.windowId, 'tab-group': tab.groupId };
   if (scopes.length && !scopes.some((f) => ids[f.type] !== undefined && ids[f.type] === f.scopeId))
     return false;
 
   const domains = (g.domainFilters || []).filter((f) => f.enabled && f.domain.trim());
-  const inc = domains.filter((f) => !f.excluded).map((f) => normalizeDomain(f.domain));
-  const exc = domains.filter((f) => f.excluded).map((f) => normalizeDomain(f.domain));
-  if (
-    (inc.length && !inc.some((d) => hostMatches(host, d))) ||
-    exc.some((d) => hostMatches(host, d))
-  )
-    return false;
+  const matchesHost = (f: (typeof domains)[number]) => hostMatches(host, normalizeDomain(f.domain));
+  if (domains.some((f) => f.excluded && matchesHost(f))) return false;
+  for (const target of ['request', 'tab']) {
+    const included = domains.filter((f) => !f.excluded && f.target === target);
+    if (included.length && !included.some(matchesHost)) return false;
+  }
 
+  const url = tab.url.split('#', 1)[0];
+  // Redirects with their own source bypass the profile's URL filters.
+  let remaining = activeCount;
+  for (const r of g.redirects) {
+    if (!r.enabled || !r.sourcePattern?.trim() || !isValidRedirectTarget(r.targetUrl)) continue;
+    if (urlFilterMatches(r.sourcePattern, r.sourceType, url)) return true;
+    remaining--;
+  }
+  if (!remaining) return false;
   const filters = g.filters.filter((f) => f.enabled && f.pattern.trim());
-  return !filters.length || filters.some((f) => urlFilterMatches(f, tab.url, host));
+  return !filters.length || filters.some((f) => urlFilterMatches(f.pattern, f.matchType, url));
 }
 
-function urlFilterMatches(f: UrlFilter, url: string, host: string): boolean {
-  const p = f.pattern.trim();
+function urlFilterMatches(
+  pattern: string,
+  matchType: UrlFilter['matchType'],
+  url: string,
+): boolean {
+  const p = pattern.trim();
   if (!p) return true;
-  if (isRegexFilterTarget(p, f.matchType)) {
+  if (isRegexFilterTarget(p, matchType)) {
     try {
-      return new RegExp(p, 'i').test(url);
+      // DNR matches case-insensitively unless the pattern overrides the flag.
+      const flags = /^\(\?([imsU]*)(?:-([imsU]+))?\)/.exec(p);
+      const expression = p.slice(flags?.[0].length ?? 0).replaceAll('(?P<', '(?<');
+      return new RegExp(expression, flags?.[2]?.includes('i') ? '' : 'i').test(url);
     } catch {
       return false;
     }
   }
-  const u = url.toLowerCase();
-  const lp = p.toLowerCase();
-  if (lp.startsWith('||')) {
-    const [ph, ...path] = lp.slice(2).replace(/\^/g, '').split('/');
-    return hostMatches(host, ph) && (!path.length || u.includes(`/${path.join('/')}`));
+  if (!/[*^|]/.test(p)) return url.toLowerCase().includes(p.toLowerCase());
+  const { prefix, parts, suffix } = splitUrlFilter(p);
+  // Match each wildcard-delimited part in order, without backtracking across wildcards.
+  let rest = url;
+  for (const [index, escaped] of parts.entries()) {
+    const left = index === 0 ? prefix : '';
+    const right = index === parts.length - 1 ? suffix : '';
+    const match = new RegExp(left + escaped + right, 'i').exec(rest);
+    if (!match) return false;
+    rest = rest.slice(match.index + match[0].length);
   }
-  return lp.startsWith('|') ? u.startsWith(lp.slice(1)) : u.includes(lp);
+  return true;
 }

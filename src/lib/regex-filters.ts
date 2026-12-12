@@ -1,4 +1,14 @@
-import type { FilterMatchType, HeaderState, UrlFilter } from './types';
+import {
+  isProfileEnabled,
+  type FilterMatchType,
+  type HeaderState,
+  type UrlFilter,
+  type UrlRedirect,
+} from './types';
+import { splitUrlFilter } from './url-patterns';
+
+export const usesRegexSubstitution = (redirect: UrlRedirect): boolean =>
+  redirect.sourceType === 'regex' || /\\[0-9]/.test(redirect.targetUrl);
 
 export type RegexSupportChecker = (
   options: chrome.declarativeNetRequest.RegexOptions,
@@ -21,6 +31,40 @@ export const collectGroupRegexPatterns = (filters: UrlFilter[]): string[] => [
       .map((f) => f.pattern.trim()),
   ),
 ];
+
+// Chrome applies all matching append rules. Use one checked alternative for the
+// whole profile when possible, without changing redirect capture groups.
+export async function resolveAppendRegexes(
+  state: HeaderState,
+  isRegexSupported: RegexSupportChecker,
+): Promise<Record<string, string>> {
+  const entries = await Promise.all(
+    state.groups.map(async (group) => {
+      if (!isProfileEnabled(group, Date.now()) || group.filters.length < 2) return;
+      const rows = [
+        group.requestHeaders,
+        group.responseHeaders,
+        group.requestCookies,
+        group.responseCookies,
+      ];
+      if (!rows.some((list) => list?.some((row) => row.enabled && row.operation === 'append')))
+        return;
+      const filters = group.filters.filter((f) => f.enabled && f.pattern.trim());
+      if (filters.length < 2 || filters.every((f) => isRegexFilterTarget(f.pattern, f.matchType)))
+        return;
+      const patterns = filters.map((f) => {
+        const pattern = f.pattern.trim();
+        if (isRegexFilterTarget(pattern, f.matchType)) return pattern;
+        const { prefix, parts, suffix } = splitUrlFilter(pattern);
+        return prefix + parts.join('.*') + suffix;
+      });
+      const regex = combineRegexPatterns([...new Set(patterns)]);
+      const support = await isRegexSupported({ regex, isCaseSensitive: false });
+      if (support.isSupported) return [group.id, regex] as const;
+    }),
+  );
+  return Object.fromEntries(entries.filter((entry) => entry !== undefined));
+}
 
 export async function resolveRegexFilterChunks(
   patterns: string[],
@@ -50,7 +94,7 @@ export async function resolveRegexFiltersByGroup(
 ): Promise<Record<string, string[]>> {
   const entries = await Promise.all(
     state.groups.map(async (g) => {
-      const patterns = g.enabled ? collectGroupRegexPatterns(g.filters) : [];
+      const patterns = isProfileEnabled(g, Date.now()) ? collectGroupRegexPatterns(g.filters) : [];
       return patterns.length >= 2
         ? ([g.id, await resolveRegexFilterChunks(patterns, isRegexSupported)] as const)
         : undefined;
@@ -73,17 +117,16 @@ export async function validateChromeRegexes(
   };
 
   for (const g of state.groups) {
-    if (!g.enabled) continue;
+    if (!isProfileEnabled(g, Date.now())) continue;
     const needCapture = g.redirects.some(
-      (r) =>
-        r.enabled &&
-        !r.sourcePattern?.trim() &&
-        (r.sourceType === 'regex' || /\\[0-9]/.test(r.targetUrl)),
+      (r) => r.enabled && !r.sourcePattern?.trim() && usesRegexSubstitution(r),
     );
     for (const p of collectGroupRegexPatterns(g.filters)) add(p, 'URL filter', needCapture);
     for (const r of g.redirects) {
-      if (r.enabled && r.sourceType === 'regex')
-        add((r.sourcePattern || '').trim(), 'redirect', true);
+      const source = r.sourcePattern?.trim();
+      if (r.enabled && source && isRegexFilterTarget(source, r.sourceType)) {
+        add(source, 'redirect', usesRegexSubstitution(r));
+      }
     }
   }
   if (!checks.length) return undefined;
