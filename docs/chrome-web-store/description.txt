@@ -1,0 +1,19 @@
+Edit HTTP request and response headers, change cookies, and redirect URLs in Chrome. Use a filter to limit each change to a site, a tab, or specific requests.
+
+Try it on one site
+
+1. Open the site and click GHC in the Chrome toolbar. Click + to create a profile.
+2. Choose Filter → Request domain and enter the site's hostname.
+3. Choose Mod → Request header. Set Accept-Language to fr-FR.
+4. Reload the page to see how the site responds to a request for French. In Chrome DevTools, open Network and select the request to check the header.
+
+What else can you test?
+
+• Caching. Set the Cache-Control response header to no-store so Chrome won't store the response.
+• API calls. Send X-Debug only with GET and POST requests to your API from one tab.
+• Site preferences. Add a theme=dark cookie to see how a shop that uses this setting displays dark mode.
+• Local development. Redirect requests for a specific API endpoint to a server on localhost.
+
+Save each setup as a profile. Pause it from the toolbar, set a timer to turn it off, or open the full editor to manage all your profiles.
+
+GHC saves profiles locally by default. You can turn on Browser sync or export your profiles as JSON. The extension interface is in English.

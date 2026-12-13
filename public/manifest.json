@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "GHC — Global Header Control",
   "short_name": "GHC",
-  "description": "Modify headers, cookies, redirects, and request filters in reusable profiles.",
+  "description": "Edit HTTP request and response headers, change cookies, and redirect URLs in Chrome. Limit changes to a site or tab.",
   "version": "0.5.4",
   "permissions": [
     "activeTab",
