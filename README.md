@@ -4,7 +4,7 @@
 
 <h1 align="center">Global Header Control (GHC)</h1>
 
-<p align="center">Debug HTTP traffic in Chrome with reusable profiles for headers, cookies, and redirects.</p>
+<p align="center">Edit HTTP request and response headers, change cookies, and redirect URLs in Chrome.<br>Limit your changes to one site or tab.</p>
 
 <p align="center">
   <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a>
@@ -14,24 +14,30 @@
   <strong><a href="https://chromewebstore.google.com/detail/ghc-%E2%80%94-global-header-contr/fiifplhomifccgllpbnekkngncbicedi">Install from the Chrome Web Store</a></strong>
 </p>
 
-## What you can do
+## Try a different language on one site
 
-- **Rewrite headers and cookies.** Set, append, or remove supported request and response headers. Edit request cookies, `Set-Cookie` response headers, and Content Security Policy directives.
-- **Redirect matching URLs.** Send a request to another URL to preview a redirect or test a different endpoint.
-- **Target specific requests.** Match URLs by substring or regular expression. Filter by request or page domain, HTTP method, or resource type. Limit a profile to a tab, tab group, or window.
-- **Reuse your setup.** Toggle profiles individually, pause them all at once, or set a timer to turn a profile off. Import and export profiles as JSON.
+Want to check how a shop responds to a browser that asks for French? Set `Accept-Language` for the shop's domain and reload the page. Your browser's default language stays the same.
 
-GHC stores profiles locally by default. You can opt in to **Browser sync** in the extension menu.
+<p align="center">
+  <img src="docs/screenshots/headers.png" width="540" alt="GHC sets Accept-Language to fr-FR and Cache-Control to no-store for shop.example.test, with a 30-minute timer.">
+</p>
 
-## Try your first rule
+1. Open the site you want to test. Click **GHC** in the toolbar, then **+** to create a profile.
+2. Choose **Filter → Request domain** and enter the site's hostname. The screenshot uses `shop.example.test` as an example.
+3. Choose [**Mod → Request header**](docs/chrome-web-store/02-modifications.png). Enter `Accept-Language`, leave the operation on **set**, and enter `fr-FR` as the value.
+4. In Chrome DevTools, open **Network** and reload the page. Select the page request and check **Headers → Request Headers** for `Accept-Language: fr-FR`. The site decides which language to display.
 
-1. Install [GHC from the Chrome Web Store](https://chromewebstore.google.com/detail/ghc-%E2%80%94-global-header-contr/fiifplhomifccgllpbnekkngncbicedi) and pin it to the Chrome toolbar.
-2. Open `https://example.com/` and click the GHC icon. Click **+** in the profile sidebar to create a profile.
-3. Choose **Filter**, then **Current host** to limit the rule to the hostname of the page you opened.
-4. Choose **Mod**, then **Request header**. Set the name to `X-GHC-Debug` and the value to `enabled`.
-5. Open Chrome DevTools, select **Network**, and reload the page. Select the page request and look for `X-GHC-Debug: enabled` under **Request Headers**.
+The screenshot also shows two optional settings. **Mod → Response header** sets `Cache-Control` to `no-store` so Chrome skips storing the response. **Filter → Auto-off timer** turns the profile off after 30 minutes.
 
-Use **Open full editor** in the popup to edit profiles in a browser tab.
+## More ways to test
+
+| What you want to check                                          | How to set it up                                                                                                                              |
+| --------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Debug one tab](docs/chrome-web-store/03-scope.png)             | Choose **Filter → Current tab**. Add an `X-Debug` request header and choose the HTTP methods your API uses.                                   |
+| [Test a saved preference](docs/chrome-web-store/04-cookies.png) | Choose **Mod → Request cookie** and append `theme=dark` on a test site that reads that cookie.                                                |
+| [Try a local API](docs/chrome-web-store/05-redirects.png)       | Choose **Mod → Redirect URL**. Enter a source pattern and your local server URL. Use **Request domain** to restrict the redirect to your API. |
+
+Use the switch beside the profile name to pause or resume it. **Open full editor** shows all your saved profiles. GHC saves changes locally by default. The **…** menu lets you export or import JSON and turn on **Browser sync**.
 
 ## Build from source
 
