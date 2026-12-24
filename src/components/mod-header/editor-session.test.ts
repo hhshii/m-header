@@ -38,6 +38,28 @@ describe('EditorSession', () => {
     editor.destroy();
   });
 
+  it('reconnects to a stopped worker before writing the next draft', async () => {
+    const { storage, local } = stubChromeStorage();
+    const drops: Array<() => void> = [];
+    const connect = vi.fn(() => ({
+      disconnect: vi.fn(),
+      onDisconnect: { addListener: (fn: () => void) => drops.push(fn) },
+    }));
+    const sendMessage = vi.fn().mockResolvedValue({ ok: true, ruleCount: 0 });
+    vi.stubGlobal('chrome', { storage, runtime: { connect, sendMessage } });
+    const editor = new EditorSession();
+    await editor.initialize();
+    editor.updateActive((g) => ({ ...g, name: 'First' }));
+    expect(connect).toHaveBeenCalledOnce();
+    drops[0]();
+    expect(connect).toHaveBeenCalledOnce();
+    local.set.mockClear();
+    editor.updateActive((g) => ({ ...g, name: 'Second' }));
+    expect(connect).toHaveBeenCalledTimes(2);
+    expect(connect.mock.invocationCallOrder[1]).toBeLessThan(local.set.mock.invocationCallOrder[0]);
+    editor.destroy();
+  });
+
   it('keeps the editor usable when the Chrome preview check fails', async () => {
     const { storage } = stubChromeStorage({
       mHeaderState: mkState({

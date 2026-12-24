@@ -275,8 +275,8 @@ describe('createRuleSynchronizer', () => {
     });
     expect((await s2.sync()).ruleCount).toBe(2);
     expect(s2.dyn.rules.map((r) => r.condition.regexFilter)).toEqual([
-      '(?:^https://a\\.example/)|(?:^https://b\\.example/)',
-      '^https://c\\.example/',
+      '(?i)(?:^https://a\\.example/)|(?:^https://b\\.example/)',
+      '(?i)^https://c\\.example/',
     ]);
 
     const { sync, dyn, ses, setBadgeText, setBadgeBackgroundColor } = makeSync({

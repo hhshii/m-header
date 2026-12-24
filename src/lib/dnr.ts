@@ -1,4 +1,4 @@
-import { isRegexFilterTarget, usesRegexSubstitution } from './regex-filters';
+import { isRegexFilterTarget, toChromeRegex, usesRegexSubstitution } from './regex-filters';
 import {
   isProfileEnabled,
   type CookieEntry,
@@ -82,7 +82,7 @@ const withFilter = (
   !f
     ? { ...base }
     : f.kind === 'regex'
-      ? { ...base, regexFilter: f.pattern }
+      ? { ...base, regexFilter: toChromeRegex(f.pattern), isUrlFilterCaseSensitive: true }
       : { ...base, urlFilter: f.pattern };
 
 export function compileDynamicRules(

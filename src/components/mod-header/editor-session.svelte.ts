@@ -95,14 +95,7 @@ export class EditorSession {
   }
 
   private async load(): Promise<void> {
-    try {
-      this.port =
-        typeof chrome !== 'undefined'
-          ? chrome.runtime?.connect?.({ name: 'm-header-editor' })
-          : undefined;
-    } catch {
-      this.port = undefined;
-    }
+    this.connect();
 
     let externalDuringLoad: HeaderState | undefined;
     this.unsub = subscribeHeaderState((next, meta) => {
@@ -130,6 +123,21 @@ export class EditorSession {
     Object.values(this.timers).forEach((id) => window.clearTimeout(id));
     this.disconnect();
     void this.saver.dispose();
+  }
+
+  // Chrome drops the port whenever it stops the idle worker. Without a port, the worker treats
+  // every draft as abandoned and commits it on each keystroke.
+  private connect(): void {
+    if (this.port || this.destroyed || typeof chrome === 'undefined') return;
+    try {
+      const port = chrome.runtime?.connect?.({ name: 'm-header-editor' });
+      port?.onDisconnect.addListener(() => {
+        if (this.port === port) this.port = undefined;
+      });
+      this.port = port;
+    } catch {
+      this.port = undefined;
+    }
   }
 
   private disconnect(): void {
@@ -332,6 +340,7 @@ export class EditorSession {
 
   private schedule(next: HeaderState, silent = false): void {
     if (!this.loaded) return;
+    this.connect();
     this.receivedExternal = false;
     if (!isStateReadyToApply(next)) {
       this.saver.cancelPending();

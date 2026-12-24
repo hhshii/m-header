@@ -18,7 +18,7 @@
 
 - 调试弹窗时，在弹窗内右击并选择 **检查**。调试后台时，在 `chrome://extensions` 的扩展卡片中打开 **Service worker** 的检查入口。
 - 规则未生效时，先检查扩展卡片与 Service Worker 控制台中的错误，再到 Network 面板确认实际请求 URL 和请求头。可用扩展菜单中的 **Inspect compiled rules** 查看编译结果，也可在 Service Worker 控制台调用 `chrome.declarativeNetRequest.getDynamicRules()` 和 `chrome.declarativeNetRequest.getSessionRules()` 查看 Chrome 已注册的规则。
-- Chrome 使用 RE2 检查 DNR 正则。调整正则编译时，保留 [`isRegexSupported` 校验和分块逻辑](../src/lib/regex-filters.ts)。
+- Chrome 使用 RE2 检查 DNR 正则。调整正则编译时，保留 [`isRegexSupported` 校验和分块逻辑](../src/lib/regex-filters.ts)。Chrome 会把不区分大小写的正则整体转成小写，使 `\S` 变成 `\s`，因此统一通过 `toChromeRegex` 用 `(?i)` 忽略大小写。
 - 新增配置字段时，检查[类型与默认值](../src/lib/types.ts)、[校验](../src/lib/validation.ts)、[存储与导入导出](../src/lib/storage.ts)和 [DNR 编译](../src/lib/dnr.ts)。
 - 涉及扩展 API 或规则的改动，在 Chrome 中验证弹窗和选项页能读取并保存同一份配置，规则能修改匹配请求，重载扩展后配置与规则能恢复。
 

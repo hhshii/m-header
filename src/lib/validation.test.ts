@@ -112,6 +112,7 @@ describe('validateHeaderState', () => {
         domainFilters: [
           dom('*.example.com', { id: 'd-wild' }),
           dom('example.com', { id: 'd-plain' }),
+          dom('my_api.internal', { id: 'd-underscore' }),
         ],
       }),
     );

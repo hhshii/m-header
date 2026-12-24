@@ -7,9 +7,11 @@ export function splitUrlFilter(pattern: string) {
     : pattern.startsWith('|')
       ? '^'
       : '';
-  const suffix = pattern.endsWith('|') ? '$' : '';
-  const parts = pattern
-    .replace(/^\|\|?|\|$/g, '')
+  // A lone "|" or "||" is only a left anchor, so look for the right anchor after removing it.
+  const body = pattern.replace(/^\|\|?/, '');
+  const suffix = body.endsWith('|') ? '$' : '';
+  const parts = body
+    .replace(/\|$/, '')
     .split('*')
     .map((part) =>
       part.replace(/[.*+?${}()|[\]\\]/g, '\\$&').replace(/\^/g, '(?:[^a-z0-9_.%-]|$)'),

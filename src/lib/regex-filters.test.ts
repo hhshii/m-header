@@ -19,8 +19,8 @@ describe('regex-filters', () => {
     });
     expect(await validateChromeRegexes(state, check)).toContain('not supported by Chrome');
     expect(check).toHaveBeenCalledExactlyOnceWith({
-      regex: '^https://old/(?!x)(.*)$',
-      isCaseSensitive: false,
+      regex: '(?i)^https://old/(?!x)(.*)$',
+      isCaseSensitive: true,
       requireCapturing: true,
     });
   });
@@ -112,8 +112,8 @@ describe('regex-filters', () => {
       mem,
     );
     expect(mem).toHaveBeenCalledExactlyOnceWith({
-      regex: '^https://huge/',
-      isCaseSensitive: false,
+      regex: '(?i)^https://huge/',
+      isCaseSensitive: true,
     });
     expect(err).toContain('2KB complexity limit');
 
@@ -132,8 +132,8 @@ describe('regex-filters', () => {
       ),
     ).toBeUndefined();
     expect(cap).toHaveBeenCalledWith({
-      regex: '^https://old\\.example/(.*)$',
-      isCaseSensitive: false,
+      regex: '(?i)^https://old\\.example/(.*)$',
+      isCaseSensitive: true,
       requireCapturing: true,
     });
 

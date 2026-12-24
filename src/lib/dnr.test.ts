@@ -61,7 +61,7 @@ describe('compileDynamicRules', () => {
     const appendRegexes = await resolveAppendRegexes(state, async () => ({ isSupported: true }));
     const rules = compileDynamicRules(state, { appendRegexes });
     expect(rules).toHaveLength(1);
-    const pattern = new RegExp(rules[0].condition.regexFilter!, 'i');
+    const pattern = new RegExp(rules[0].condition.regexFilter!.replace('(?i)', ''), 'i');
     expect(pattern.test('https://test.example/mixed')).toBe(true);
     expect(pattern.test('https://sub.test.example:4000/')).toBe(true);
     expect(pattern.test('https://test.example.org/mixed')).toBe(false);
@@ -116,13 +116,25 @@ describe('compileDynamicRules', () => {
       filters: [flt('^https://first/'), flt('^https://second/', { id: 'f2' })],
     });
     expect(compileDynamicRules(state).map((rule) => rule.condition.regexFilter)).toEqual([
-      '^https://first/',
-      '^https://second/',
+      '(?i)^https://first/',
+      '(?i)^https://second/',
     ]);
     const regexFiltersByGroup = await resolveRegexFiltersByGroup(state, async () => ({
       isSupported: true,
     }));
     expect(compileDynamicRules(state, { regexFiltersByGroup })).toHaveLength(1);
+  });
+
+  it('keeps uppercase RE2 escapes intact while ignoring URL case', () => {
+    // Chrome lowercases case-insensitive regex rules, so \\S would silently become \\s.
+    const state = mkState({
+      requestHeaders: [hdr('X-Test')],
+      filters: [flt('^https://example\\.com/\\S+$')],
+    });
+    expect(compileDynamicRules(state)[0].condition).toMatchObject({
+      regexFilter: '(?i)^https://example\\.com/\\S+$',
+      isUrlFilterCaseSensitive: true,
+    });
   });
 
   it('handles profile IDs inherited from Object when no regex chunks were needed', () => {
@@ -132,7 +144,7 @@ describe('compileDynamicRules', () => {
       filters: [flt('^https://first/')],
     });
     const [rule] = compileDynamicRules(state, { regexFiltersByGroup: {} });
-    expect(rule.condition.regexFilter).toBe('^https://first/');
+    expect(rule.condition.regexFilter).toBe('(?i)^https://first/');
   });
 
   it('preserves capture numbering for redirects that inherit multiple URL patterns', async () => {
@@ -147,7 +159,9 @@ describe('compileDynamicRules', () => {
     }));
     const rules = compileDynamicRules(state, { regexFiltersByGroup });
     const redirects = rules.filter((rule) => rule.action.type === 'redirect');
-    expect(redirects.map((rule) => rule.condition.regexFilter)).toEqual(patterns);
+    expect(redirects.map((rule) => rule.condition.regexFilter)).toEqual(
+      patterns.map((pattern) => `(?i)${pattern}`),
+    );
     expect(redirects.map((rule) => rule.action.redirect?.regexSubstitution)).toEqual([
       'https://new.example/\\1',
       'https://new.example/\\1',
@@ -192,7 +206,7 @@ describe('compileDynamicRules', () => {
     });
     expect(rxRules).toHaveLength(1);
     expect(rxRules[0].condition.regexFilter).toBe(
-      '(?:^https://example\\.com/)|(?:^https://example\\.com/api/)',
+      '(?i)(?:^https://example\\.com/)|(?:^https://example\\.com/api/)',
     );
     expect(rxRules[0].action.requestHeaders).toEqual([
       { header: 'cookie', operation: 'append', value: 'debug=true' },
@@ -215,8 +229,8 @@ describe('compileDynamicRules', () => {
       },
     );
     expect(chunked.map((r) => r.condition.regexFilter ?? r.condition.urlFilter)).toEqual([
-      '(?:^https://a\\.example/)|(?:^https://b\\.example/)',
-      '^https://c\\.example/',
+      '(?i)(?:^https://a\\.example/)|(?:^https://b\\.example/)',
+      '(?i)^https://c\\.example/',
       'api.example.com',
     ]);
   });
@@ -227,7 +241,7 @@ describe('compileDynamicRules', () => {
       'regex-like filter',
       [flt('^https?://([^/]+\\.)?example\\.com(:[0-9]+)?(/|$)')],
       undefined,
-      '^https?://([^/]+\\.)?example\\.com(:[0-9]+)?(/|$)',
+      '(?i)^https?://([^/]+\\.)?example\\.com(:[0-9]+)?(/|$)',
     ],
     [
       'fuzzy url fragment',
@@ -325,7 +339,7 @@ describe('compileDynamicRules', () => {
         ],
       }),
     );
-    expect(sub.condition.regexFilter).toBe('^https://old\\.example/(.*)$');
+    expect(sub.condition.regexFilter).toBe('(?i)^https://old\\.example/(.*)$');
     expect(sub.action.redirect).toEqual({ regexSubstitution: 'https://new.example/\\1' });
 
     const mixed = compileDynamicRules(

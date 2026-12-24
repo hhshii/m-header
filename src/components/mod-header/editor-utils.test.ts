@@ -83,6 +83,8 @@ describe('Svelte editor utilities', () => {
     ['users|', 'matched'],
     ['.com|', 'unmatched'],
     ['fragment', 'unmatched'],
+    ['|', 'matched'],
+    ['||', 'matched'],
   ])('previews Chrome URL pattern %s', (pattern, expected) => {
     const tab = { url: 'https://api.example.com/v1/users#fragment', hostname: 'api.example.com' };
     const state = mkState({ requestHeaders: [hdr('X-Env')], filters: [flt(pattern)] });

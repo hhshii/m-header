@@ -13,7 +13,8 @@ export type ValidationIssue = { groupId: string; itemId: string; message: string
 
 const TOKEN_NAME = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 const CSP_DIRECTIVE = /^[a-z][a-z0-9-]*$/i;
-const DOMAIN = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
+// Underscores are not valid in registered names, but internal hosts use them and Chrome matches them.
+const DOMAIN = /^(?:\w(?:[\w-]{0,61}\w)?\.)*\w(?:[\w-]{0,61}\w)?$/;
 
 export function validateHeaderState(state: HeaderState, now = Date.now()): ValidationIssue[] {
   const issues: ValidationIssue[] = [];

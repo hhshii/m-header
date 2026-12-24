@@ -14,6 +14,17 @@ export type RegexSupportChecker = (
   options: chrome.declarativeNetRequest.RegexOptions,
 ) => Promise<chrome.declarativeNetRequest.IsRegexSupportedResult>;
 
+// Chrome lowercases the whole pattern of a case-insensitive regex rule, which turns \S into \s
+// and breaks (?P<name>). Keep the pattern intact and let RE2 ignore case instead.
+export const toChromeRegex = (pattern: string): string => `(?i)${pattern}`;
+
+const checkRegex = (isRegexSupported: RegexSupportChecker, pattern: string, capturing = false) =>
+  isRegexSupported({
+    regex: toChromeRegex(pattern),
+    isCaseSensitive: true,
+    ...(capturing ? { requireCapturing: true } : {}),
+  });
+
 export function isRegexFilterTarget(pattern: string, matchType?: FilterMatchType): boolean {
   const normalized = pattern.trim();
   return (
@@ -59,7 +70,7 @@ export async function resolveAppendRegexes(
         return prefix + parts.join('.*') + suffix;
       });
       const regex = combineRegexPatterns([...new Set(patterns)]);
-      const support = await isRegexSupported({ regex, isCaseSensitive: false });
+      const support = await checkRegex(isRegexSupported, regex);
       if (support.isSupported) return [group.id, regex] as const;
     }),
   );
@@ -77,7 +88,7 @@ export async function resolveRegexFilterChunks(
   let current = [unique[0]];
   for (const pattern of unique.slice(1)) {
     const candidate = combineRegexPatterns([...current, pattern]);
-    const support = await isRegexSupported({ regex: candidate, isCaseSensitive: false });
+    const support = await checkRegex(isRegexSupported, candidate);
     if (support.isSupported) current.push(pattern);
     else {
       chunks.push(combineRegexPatterns(current));
@@ -134,11 +145,7 @@ export async function validateChromeRegexes(
   const results = await Promise.all(
     checks.map(async (check) => ({
       check,
-      result: await isRegexSupported({
-        regex: check.pattern,
-        isCaseSensitive: false,
-        ...(check.requireCapturing ? { requireCapturing: true } : {}),
-      }),
+      result: await checkRegex(isRegexSupported, check.pattern, check.requireCapturing),
     })),
   );
   for (const { check, result } of results) {

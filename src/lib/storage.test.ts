@@ -446,6 +446,7 @@ describe('portable header state & mergePortableState', () => {
     { groups: [{ ...sample.groups[0], filters: 'invalid' }] },
     { groups: [{ ...sample.groups[0], domainFilters: [null] }] },
     { groups: [{ ...sample.groups[0], browserFilters: [{ type: 'tab', scopeId: -1 }] }] },
+    { groups: [{ ...sample.groups[0], browserFilters: [{ type: 'tab', scopeId: 2 ** 31 }] }] },
     { groups: [{ ...sample.groups[0], requestMethods: ['unknown'] }] },
     { groups: [{ ...sample.groups[0], enabled: 'false' }] },
     { groups: [{ ...sample.groups[0], filters: [{ pattern: 'test', enabled: 'false' }] }] },

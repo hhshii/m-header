@@ -4,8 +4,8 @@
   "short_name": "GHC",
   "description": "Edit HTTP request and response headers, change cookies, and redirect URLs in Chrome. Limit changes to a site or tab.",
   "version": "0.5.4",
+  "minimum_chrome_version": "120",
   "permissions": [
-    "activeTab",
     "alarms",
     "declarativeNetRequest",
     "storage",

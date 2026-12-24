@@ -47,6 +47,7 @@ const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v);
 const isPos = (v: unknown) =>
   (typeof v === 'number' || typeof v === 'string') && Number.isFinite(Number(v)) && Number(v) > 0;
+const MAX_CHROME_ID = 0x7fffffff;
 const methods = new Set<string>(REQUEST_METHODS);
 const rowFields = [
   'headers',
@@ -90,7 +91,8 @@ function isProfile(g: unknown): boolean {
       (f) =>
         (f.type === 'tab' || f.type === 'tab-group' || f.type === 'window') &&
         isPos(f.scopeId) &&
-        Number.isSafeInteger(Number(f.scopeId)),
+        Number.isInteger(Number(f.scopeId)) &&
+        Number(f.scopeId) <= MAX_CHROME_ID,
     )
   )
     return false;
