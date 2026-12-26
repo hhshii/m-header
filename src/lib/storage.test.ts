@@ -199,6 +199,13 @@ describe('subscribeHeaderState, saveHeaderState & drafts', () => {
     expect(localStore[HEADER_DRAFT_STORAGE_KEY]).toBeUndefined();
   });
 
+  it('does not clear a newer empty name that would default to the old name on commit', async () => {
+    stubChromeStorage();
+    await persistHeaderDraft(mkState({ name: '' }), { sourceId: 'popup' });
+    await discardMatchingHeaderDraft(mkState({ name: 'Profile 1' }), 'popup');
+    expect((await loadHeaderDraft())?.state.groups[0].name).toBe('');
+  });
+
   it('recovers older draft shapes before they reach the editor', async () => {
     const partial = { groups: [{ id: 'profile', headers: [hdr('X-Legacy')] }] };
     stubChromeStorage({ [HEADER_DRAFT_STORAGE_KEY]: partial });
@@ -309,6 +316,27 @@ describe('subscribeHeaderState, saveHeaderState & drafts', () => {
 });
 
 describe('chunked chrome.storage.sync', () => {
+  it('accounts for JSON escapes, surrogate pairs and growing chunk keys', () => {
+    const text = '中文🙂"\\\b\f\n\r\t\0\u001f\ud800!\udfff'.repeat(20);
+    const chunks = splitSyncChunks(text, 35);
+    expect(chunks.join('')).toBe(text);
+    expect(chunks.length).toBeGreaterThan(10);
+    for (const [index, chunk] of chunks.entries()) {
+      const encoded = new TextEncoder().encode(JSON.stringify(chunk));
+      expect(encoded.length + getSyncChunkKey(index).length).toBeLessThanOrEqual(35);
+    }
+  });
+
+  it('keeps local opt-out on reload and never overwrites the other device on local save', async () => {
+    const local = mkState({ name: 'Local' }, { syncEnabled: false });
+    const remote = mkState({ name: 'Remote' }, { syncEnabled: true });
+    const { sync } = stubChromeStorage({ mHeaderState: local }, { mHeaderState: remote });
+    expect(await loadHeaderState()).toEqual(normalizeHeaderState(local));
+    await persistCommittedHeaderState(local);
+    expect(sync.get).not.toHaveBeenCalled();
+    expect(sync.remove).not.toHaveBeenCalled();
+  });
+
   it('keeps local edits available when the sync service cannot be read', async () => {
     const { sync, localStore } = stubChromeStorage();
     sync.get.mockRejectedValue(new Error('Sync unavailable'));
@@ -444,6 +472,8 @@ describe('portable header state & mergePortableState', () => {
     { groups: ['wrong'] },
     { groups: [{}] },
     { groups: [{ ...sample.groups[0], filters: 'invalid' }] },
+    { groups: [{ ...sample.groups[0], filters: [{ matchType: 'unknown', pattern: 'test' }] }] },
+    { groups: [{ ...sample.groups[0], domainFilters: [{ domain: 'test', target: 'other' }] }] },
     { groups: [{ ...sample.groups[0], domainFilters: [null] }] },
     { groups: [{ ...sample.groups[0], browserFilters: [{ type: 'tab', scopeId: -1 }] }] },
     { groups: [{ ...sample.groups[0], browserFilters: [{ type: 'tab', scopeId: 2 ** 31 }] }] },
@@ -494,4 +524,41 @@ describe('portable header state & mergePortableState', () => {
   ])('rejects %s', (_l, input, error) =>
     expect(parsePortableState(input)).toEqual({ ok: false, error }),
   );
+
+  it('writes only changed sync chunks on incremental edits and restores them on local failure', async () => {
+    const { local, sync, syncStore } = stubChromeStorage();
+    const headers = Array.from({ length: 120 }, (_, i) =>
+      hdr(`X-Hdr-${i}`, `val-${String(i).padStart(3, '0')}-${'x'.repeat(60)}`, { id: `h-${i}` }),
+    );
+    const base = normalizeHeaderState(mkState({ requestHeaders: headers }, { syncEnabled: true }));
+    await persistCommittedHeaderState(base, { sourceId: 's1' });
+    const totalChunks = (syncStore[HEADER_STATE_SYNC_META_KEY] as { chunkCount: number })
+      .chunkCount;
+    expect(totalChunks).toBeGreaterThan(2);
+
+    sync.set.mockClear();
+    const edited = {
+      ...base,
+      groups: [
+        {
+          ...base.groups[0],
+          requestHeaders: [
+            { ...headers[0], value: `upd-000-${'x'.repeat(60)}` },
+            ...headers.slice(1),
+          ],
+        },
+      ],
+    };
+    await persistCommittedHeaderState(edited, { sourceId: 's1' });
+    const writtenKeys = Object.keys(sync.set.mock.calls[0][0]);
+    expect(writtenKeys).toContain(HEADER_STATE_SYNC_META_KEY);
+    expect(writtenKeys.length).toBeLessThan(totalChunks + 1);
+
+    const beforeFail = structuredClone(syncStore);
+    local.set.mockRejectedValueOnce(new Error('Disk full'));
+    await expect(persistCommittedHeaderState(base, { sourceId: 's1' })).rejects.toThrow(
+      'Disk full',
+    );
+    expect(syncStore).toEqual(beforeFail);
+  });
 });

@@ -1,28 +1,25 @@
 import { compileDynamicRules, type RuleCompilationContext } from './dnr';
-import type { HeaderDraft } from './storage';
+import { failure, type HeaderDraft } from './storage';
 import type { HeaderState, SaveResult } from './types';
-import { createSerialQueue, toErrorMessage } from './utils';
+import { createSerialQueue, sameValue, toErrorMessage } from './utils';
 
 export const EDITOR_PORT_NAME = 'm-header-editor';
-const BADGE_COLOR = '#0f62fe';
-
 export type EditorPortLike = {
   name: string;
-  onDisconnect: { addListener: (listener: () => void) => void };
+  onDisconnect: { addListener: (fn: () => void) => void };
 };
-
-export function createEditorPortGate(options: { onLastDisconnect?: () => void } = {}) {
+export function createEditorPortGate({ onLastDisconnect }: { onLastDisconnect?: () => void } = {}) {
   const ports = new Set<EditorPortLike>();
   return {
-    handleConnect(port: EditorPortLike): boolean {
+    handleConnect: (port: EditorPortLike) => {
       if (port.name !== EDITOR_PORT_NAME) return false;
       ports.add(port);
       port.onDisconnect.addListener(() => {
-        if (ports.delete(port) && ports.size === 0) options.onLastDisconnect?.();
+        if (ports.delete(port) && !ports.size) onLastDisconnect?.();
       });
       return true;
     },
-    hasActiveEditors: () => ports.size > 0,
+    hasActiveEditors: () => !!ports.size,
     activeCount: () => ports.size,
   };
 }
@@ -34,137 +31,92 @@ export function createDraftPromoter(deps: {
   loadCommittedState: () => Promise<HeaderState>;
   persistCommitted: (draft: HeaderDraft) => Promise<void>;
 }) {
-  const enqueue = createSerialQueue();
-  return (): Promise<SaveResult | undefined> =>
-    enqueue(async () => {
+  const queue = createSerialQueue();
+  return () =>
+    queue(async () => {
       const draft = await deps.getCurrentDraft();
-      if (!draft) return undefined;
-      const previous = await deps.loadCommittedState();
-      const result = await deps.applyState(draft.state);
-      if (!result.ok) return result;
-
-      const rollback = async (reason: string) => {
-        const committed = await deps.loadCommittedState().catch(() => previous);
-        const restored = await deps.applyState(committed);
-        return {
-          ok: false,
-          ruleCount: 0,
-          error: restored.ok ? reason : `${reason} Could not restore rules: ${restored.error}`,
-        };
-      };
+      if (!draft) return;
+      const prev = await deps.loadCommittedState();
+      const res = await deps.applyState(draft.state);
+      if (!res.ok) return res;
       try {
-        const current = await deps.getCurrentDraft();
-        if (
-          current?.sourceId !== draft.sourceId ||
-          JSON.stringify(current?.state) !== JSON.stringify(draft.state)
-        ) {
-          return rollback('A newer edit replaced this draft before it finished applying.');
-        }
+        const cur = await deps.getCurrentDraft();
+        if (cur?.sourceId !== draft.sourceId || !sameValue(cur?.state, draft.state))
+          throw new Error('A newer edit replaced the draft.');
         await deps.persistCommitted(draft);
-      } catch (error) {
-        return rollback(`Draft storage failed: ${toErrorMessage(error, 'Unknown storage error')}`);
+      } catch (e) {
+        const latest = await deps.loadCommittedState().catch(() => prev);
+        const rb = await deps.applyState(latest).catch(failure);
+        const msg = 'Draft storage failed: ' + toErrorMessage(e);
+        return failure(rb.ok ? msg : `${msg} Could not restore rules: ${rb.error}`);
       }
       await deps.clearDraft(draft).catch(() => undefined);
-      return result;
+      return res;
     });
 }
 
+type Rule = chrome.declarativeNetRequest.Rule;
+type WriteRules = (change: chrome.declarativeNetRequest.UpdateRuleOptions) => Promise<void>;
 type RuleSyncDeps = {
   loadState: () => Promise<HeaderState>;
-  getDynamicRules: () => Promise<chrome.declarativeNetRequest.Rule[]>;
-  updateDynamicRules: (options: chrome.declarativeNetRequest.UpdateRuleOptions) => Promise<void>;
-  getSessionRules?: () => Promise<chrome.declarativeNetRequest.Rule[]>;
-  updateSessionRules?: (options: chrome.declarativeNetRequest.UpdateRuleOptions) => Promise<void>;
+  getDynamicRules: () => Promise<Rule[]>;
+  updateDynamicRules: WriteRules;
+  getSessionRules?: () => Promise<Rule[]>;
+  updateSessionRules?: WriteRules;
   setBadgeText: (details: { text: string }) => Promise<void>;
   setBadgeBackgroundColor: (details: { color: string }) => Promise<void>;
   resolveContext?: (state: HeaderState) => Promise<RuleCompilationContext>;
-  scheduleAutoOff?: (state: HeaderState, compiledAt: number) => Promise<void>;
+  scheduleAutoOff?: (state: HeaderState, now: number) => Promise<void>;
 };
 
-export function createRuleSynchronizer(deps: RuleSyncDeps) {
-  const enqueue = createSerialQueue();
-  const badge: { text?: string; color?: string } = {};
+async function replace(current: Rule[], next: Rule[], write: WriteRules) {
+  const old = new Map(current.map((r) => [r.id, r]));
+  const added = next.filter((r) =>
+    sameValue(old.get(r.id), r) ? (old.delete(r.id), false) : true,
+  );
+  if (!old.size && !added.length) return;
+  await write({ removeRuleIds: [...old.keys()], addRules: added });
+  return () => write({ removeRuleIds: added.map((r) => r.id), addRules: [...old.values()] });
+}
 
-  const syncSet = async (
-    get: () => Promise<chrome.declarativeNetRequest.Rule[]>,
-    update: (o: chrome.declarativeNetRequest.UpdateRuleOptions) => Promise<void>,
-    next: chrome.declarativeNetRequest.Rule[],
-  ) => {
-    const current = await get();
-    if (areRuleSetsEqual(current, next)) return;
-    await update({ removeRuleIds: current.map((r) => r.id), addRules: next });
-    return () => update({ removeRuleIds: next.map((r) => r.id), addRules: current });
-  };
-
-  return (providedState?: HeaderState): Promise<SaveResult> =>
-    enqueue(async () => {
-      const state = providedState ?? (await deps.loadState());
-      const context = await deps.resolveContext?.(state);
-      const compiledAt = context?.now ?? Date.now();
-      const rules = compileDynamicRules(state, { ...context, now: compiledAt });
-      const dynamicRules = rules.filter((r) => !r.condition.tabIds?.length);
-      const sessionRules = rules.filter((r) => r.condition.tabIds?.length);
-
-      if (sessionRules.length && !(deps.getSessionRules && deps.updateSessionRules)) {
+export function createRuleSynchronizer(api: RuleSyncDeps) {
+  const queue = createSerialQueue();
+  let badge: string | undefined;
+  let colored = false;
+  return (input?: HeaderState) =>
+    queue(async () => {
+      const state = input ?? (await api.loadState());
+      const [ctx, dynamic, session] = await Promise.all([
+        api.resolveContext?.(state),
+        api.getDynamicRules(),
+        api.getSessionRules?.(),
+      ]);
+      const now = ctx?.now ?? Date.now();
+      const rules = compileDynamicRules(state, { ...ctx, now });
+      const global: Rule[] = [];
+      const scoped: Rule[] = [];
+      for (const r of rules) (r.condition.tabIds ? scoped : global).push(r);
+      if (scoped.length && (!session || !api.updateSessionRules))
         throw new Error('Browser scope filters require session rule support.');
-      }
-      // Each Chrome update is atomic, but the two rule sets and the alarm are independent.
-      const undoDynamic = await syncSet(
-        deps.getDynamicRules,
-        deps.updateDynamicRules,
-        dynamicRules,
-      );
-      let undoSession;
+      const undo = await replace(dynamic, global, api.updateDynamicRules);
+      let revert;
       try {
-        if (deps.getSessionRules && deps.updateSessionRules) {
-          undoSession = await syncSet(deps.getSessionRules, deps.updateSessionRules, sessionRules);
-        }
-        await deps.scheduleAutoOff?.(state, compiledAt);
-      } catch (error) {
-        const rollback = await Promise.allSettled([undoSession?.(), undoDynamic?.()]);
-        if (rollback.some((r) => r.status === 'rejected')) {
-          throw new Error(`Could not restore previous rules after: ${toErrorMessage(error)}`);
-        }
-        throw error;
+        if (session && api.updateSessionRules)
+          revert = await replace(session, scoped, api.updateSessionRules);
+        await api.scheduleAutoOff?.(state, now);
+      } catch (e) {
+        const res = await Promise.allSettled([undo?.(), revert?.()]);
+        if (res.some((r) => r.status === 'rejected'))
+          throw new Error('Could not restore previous rules after: ' + toErrorMessage(e));
+        throw e;
       }
-
-      const nextText = rules.length ? String(rules.length) : '';
+      const text = String(rules.length || '');
       try {
-        if (nextText !== badge.text) {
-          await deps.setBadgeText({ text: nextText });
-          badge.text = nextText;
-        }
-        if (badge.color !== BADGE_COLOR) {
-          await deps.setBadgeBackgroundColor({ color: BADGE_COLOR });
-          badge.color = BADGE_COLOR;
-        }
-      } catch {
-        // Retry on the next refresh. The installed rules still need to be persisted.
-      }
+        if (badge !== text) await api.setBadgeText({ text });
+        badge = text;
+        if (!colored) await api.setBadgeBackgroundColor({ color: '#0f62fe' });
+        colored = true;
+      } catch {}
       return { ok: true, ruleCount: rules.length };
     });
-}
-
-function areRuleSetsEqual(
-  a: chrome.declarativeNetRequest.Rule[],
-  b: chrome.declarativeNetRequest.Rule[],
-): boolean {
-  if (a.length !== b.length) return false;
-  if (!a.length) return true;
-  const norm = (rules: chrome.declarativeNetRequest.Rule[]) =>
-    JSON.stringify(canonicalize([...rules].sort((l, r) => l.id - r.id)));
-  return norm(a) === norm(b);
-}
-
-function canonicalize(v: unknown): unknown {
-  if (Array.isArray(v)) return v.map(canonicalize);
-  if (v && typeof v === 'object') {
-    return Object.fromEntries(
-      Object.entries(v as Record<string, unknown>)
-        .filter(([, val]) => val !== undefined)
-        .sort(([a], [b]) => a.localeCompare(b))
-        .map(([k, val]) => [k, canonicalize(val)]),
-    );
-  }
-  return v;
 }

@@ -163,4 +163,17 @@ describe('validateHeaderState', () => {
       'csp-bad',
     ]);
   });
+
+  it('reuses cached per-row header validation accurately across single-row updates', () => {
+    const cache = new WeakMap();
+    const good = hdr('X-Good', '1', { id: 'h-good' });
+    const bad = hdr('Bad Header', '1', { id: 'h-bad' });
+    const s1 = mkState({ requestHeaders: [good, bad] });
+    expect(validateHeaderState(s1, Date.now(), cache).map((i) => i.itemId)).toEqual(['h-bad']);
+    const s2 = {
+      ...s1,
+      groups: [{ ...s1.groups[0], requestHeaders: [good, { ...bad, name: 'X-Fixed' }] }],
+    };
+    expect(validateHeaderState(s2, Date.now(), cache)).toEqual([]);
+  });
 });

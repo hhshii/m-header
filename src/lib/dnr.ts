@@ -1,19 +1,13 @@
-import { isRegexFilterTarget, toChromeRegex, usesRegexSubstitution } from './regex-filters';
-import {
-  isProfileEnabled,
-  type CookieEntry,
-  type HeaderGroup,
-  type HeaderState,
-  type RequestHeaderEntry,
-  type UrlFilter,
-  type UrlRedirect,
-} from './types';
-import { isValidRedirectTarget } from './url-patterns';
+import { resolveTabIdsByGroup } from './browser-scope';
+import * as regex from './regex-filters';
+import * as model from './types';
+import type { HeaderGroup, HeaderState, RequestHeaderEntry, UrlRedirect } from './types';
 import { CONTROL_CHARS } from './utils';
 
-type HeaderTarget = 'request' | 'response';
-const MAX_REGEX_RULES = 1000;
-type CompiledFilter = { kind: 'url' | 'regex'; pattern: string };
+type Condition = chrome.declarativeNetRequest.RuleCondition;
+type Action = chrome.declarativeNetRequest.RuleAction;
+type Rule = chrome.declarativeNetRequest.Rule;
+type Target = 'request' | 'response';
 export type DynamicValueContext = { now?: number; uuid?: () => string; random?: () => number };
 export type RuleCompilationContext = DynamicValueContext & {
   tabIdsByGroup?: Record<string, number[]>;
@@ -21,327 +15,272 @@ export type RuleCompilationContext = DynamicValueContext & {
   appendRegexes?: Record<string, string>;
 };
 
-const REQUEST_APPEND_HEADERS = new Set(
+export async function resolveRuleContext(state: HeaderState): Promise<RuleCompilationContext> {
+  if (typeof chrome === 'undefined') return {};
+  const dnr = chrome.declarativeNetRequest;
+  const check = typeof dnr?.isRegexSupported === 'function' ? regex.checkChromeRegex : undefined;
+  const err = check && (await regex.validateChromeRegexes(state, check));
+  if (err) throw new Error(err);
+  const [tabIdsByGroup, regexFiltersByGroup, appendRegexes] = await Promise.all([
+    typeof chrome.tabs?.query === 'function'
+      ? resolveTabIdsByGroup(state, (q) => chrome.tabs.query(q))
+      : undefined,
+    check && regex.resolveRegexFiltersByGroup(state, check),
+    check && regex.resolveAppendRegexes(state, check),
+  ]);
+  return { tabIdsByGroup, regexFiltersByGroup, appendRegexes };
+}
+
+const appendable = new Set(
   'accept accept-encoding accept-language access-control-request-headers cache-control connection content-language cookie forwarded if-match if-none-match keep-alive range te trailer transfer-encoding upgrade user-agent via want-digest x-forwarded-for'.split(
     ' ',
   ),
 );
+const hasText = (s: string) =>
+  s.length > 0 &&
+  ((s.charCodeAt(0) > 32 && s.charCodeAt(s.length - 1) > 32) || s.trim().length > 0);
+export const isRequestHeaderAppendSupported = (n: string) => appendable.has(n.trim().toLowerCase());
 
-export const isRequestHeaderAppendSupported = (name: string): boolean =>
-  REQUEST_APPEND_HEADERS.has(name.trim().toLowerCase());
-export const normalizeDomain = (v: string): string =>
-  v
-    .trim()
-    .replace(/^https?:\/\//i, '')
-    .split('/')[0]
-    .replace(/^(?:\*\.)+/, '')
-    .replace(/^\.+|\.+$/g, '')
-    .toLowerCase();
-
-export function resolveDynamicValues(value: string, ctx: DynamicValueContext = {}): string {
-  const now = new Date(ctx.now ?? Date.now());
+export function resolveDynamicValues(value: string, ctx: DynamicValueContext = {}) {
+  if (!value.includes('{{')) return value;
+  const d = new Date(ctx.now ?? Date.now());
   const rnd = ctx.random ?? Math.random;
-  const map: Record<string, () => string> = {
+  const oct = () => (rnd() * 256) | 0;
+  const tokens: Record<string, () => string> = {
     uuid: ctx.uuid ?? (() => crypto.randomUUID()),
-    timestamp: () => String(Math.floor(now.getTime() / 1000)),
-    iso_date: () => now.toISOString(),
-    utc_date: () => now.toUTCString(),
-    ip_v4: () => Array.from({ length: 4 }, () => Math.floor(rnd() * 256)).join('.'),
+    timestamp: () => String(Math.floor(d.getTime() / 1000)),
+    utc_date: () => d.toUTCString(),
+    iso_date: () => d.toISOString(),
+    ip_v4: () => `${oct()}.${oct()}.${oct()}.${oct()}`,
   };
-  return value.replace(/\{\{([a-z0-9_]+)\}\}/gi, (token, name: string) => {
-    const key = name.toLowerCase();
-    return Object.hasOwn(map, key) ? map[key]() : token;
+  return value.replace(/\{\{([a-z0-9_]+)\}\}/gi, (t, n: string) => {
+    const k = n.toLowerCase();
+    return Object.hasOwn(tokens, k) ? tokens[k]() : t;
   });
 }
 
-const isGroupActive = (g: HeaderGroup, now: number) =>
-  isProfileEnabled(g, now) && g.resourceTypes.length > 0;
-const groupEntry = <T>(entries: Record<string, T> | undefined, id: string) =>
-  entries && Object.hasOwn(entries, id) ? entries[id] : undefined;
-const isUsableHeader = (h: RequestHeaderEntry, t: HeaderTarget) =>
-  h.enabled &&
-  Boolean(h.name.trim()) &&
-  (h.operation === 'remove' ||
-    (!CONTROL_CHARS.test(h.value) && (Boolean(h.value.trim()) || Boolean(h.allowEmptyValue)))) &&
-  !(t === 'request' && h.operation === 'append' && !isRequestHeaderAppendSupported(h.name));
-const isUsableFilter = (f: UrlFilter) => f.enabled && f.pattern.trim().length > 0;
-const isUsableCookie = (c: CookieEntry) =>
-  c.enabled &&
-  Boolean(c.name.trim()) &&
-  !CONTROL_CHARS.test(c.value) &&
-  !CONTROL_CHARS.test(c.attributes);
-const isUsableRedirect = (r: UrlRedirect) => r.enabled && isValidRedirectTarget(r.targetUrl);
-const compileFilter = (pattern: string, matchType?: UrlFilter['matchType']): CompiledFilter => {
-  const p = pattern.trim();
-  return { kind: isRegexFilterTarget(p, matchType) ? 'regex' : 'url', pattern: p };
-};
-const withFilter = (
-  f: CompiledFilter | undefined,
-  base: chrome.declarativeNetRequest.RuleCondition,
-): chrome.declarativeNetRequest.RuleCondition =>
-  !f
-    ? { ...base }
-    : f.kind === 'regex'
-      ? { ...base, regexFilter: toChromeRegex(f.pattern), isUrlFilterCaseSensitive: true }
-      : { ...base, urlFilter: f.pattern };
-
-export function compileDynamicRules(
-  state: HeaderState,
-  ctx: RuleCompilationContext = {},
-): chrome.declarativeNetRequest.Rule[] {
-  const rules: chrome.declarativeNetRequest.Rule[] = [];
-  const optionalRegexGroups = new Set<string>();
-  const now = ctx.now ?? Date.now();
-  const resolveHdr = (h: RequestHeaderEntry) =>
-    h.operation === 'remove' ? h : { ...h, value: resolveDynamicValues(h.value, ctx) };
-
-  // Assign priorities in profile order, regardless of how many profiles are paused.
-  let priority = 10_000_000;
-  state.groups.forEach((g) => {
-    if (!isGroupActive(g, now)) return;
-    const base = buildBaseCondition(g, groupEntry(ctx.tabIdsByGroup, g.id));
-    if (!base) return;
-    const filters = buildFilterTargets(g.filters, groupEntry(ctx.regexFiltersByGroup, g.id));
-    const reqLayers = partitionLayers(
-      [
-        ...g.requestHeaders.map(resolveHdr),
-        ...(g.requestCookies || []).map((c) => toCookieHeader(c, 'request', ctx)),
-      ],
-      'request',
-    );
-    const resLayers = partitionLayers(
-      [
-        ...g.responseHeaders.map(resolveHdr),
-        ...(g.responseCookies || []).map((c) => toCookieHeader(c, 'response', ctx)),
-        ...toCspHeaders(g, ctx),
-      ],
-      'response',
-    );
-
-    const hasAppend = [...reqLayers, ...resLayers].some((layer) =>
-      layer.some((header) => header.operation === 'append'),
-    );
-    const appendRegex = groupEntry(ctx.appendRegexes, g.id);
-    if (appendRegex && filters.every((f) => f.kind === 'url')) optionalRegexGroups.add(g.id);
-    const headerFilters: CompiledFilter[] =
-      hasAppend && appendRegex
-        ? [{ kind: 'regex', pattern: appendRegex }]
-        : hasAppend
-          ? removeContainedFilters(filters)
-          : filters;
-    const targets = headerFilters.length ? headerFilters : [undefined];
-    for (let i = 0; i < Math.max(reqLayers.length, resLayers.length); i += 1) {
-      for (const f of targets) {
-        rules.push({
-          id: rules.length + 1,
-          priority: priority--,
-          action: {
-            type: 'modifyHeaders',
-            ...(reqLayers[i]?.length ? { requestHeaders: reqLayers[i] } : {}),
-            ...(resLayers[i]?.length ? { responseHeaders: resLayers[i] } : {}),
-          },
-          condition: withFilter(f, base),
-        });
-      }
-    }
-
-    g.redirects.filter(isUsableRedirect).forEach((r) => {
-      const substitute = usesRegexSubstitution(r);
-      let rTargets = filters;
-      if (r.sourcePattern?.trim()) {
-        rTargets = [compileFilter(r.sourcePattern, r.sourceType)];
-      } else if (substitute) {
-        // Alternation would renumber capture groups in every pattern after the first.
-        rTargets = buildFilterTargets(g.filters);
-      }
-      const url = r.targetUrl.trim();
-      for (const f of rTargets) {
-        const rxSub = f.kind === 'regex' && substitute;
-        rules.push({
-          id: rules.length + 1,
-          priority: priority--,
-          action: { type: 'redirect', redirect: rxSub ? { regexSubstitution: url } : { url } },
-          condition: withFilter(f, base),
-        });
-      }
-    });
-  });
-
-  // A union of plain URL filters is optional. Preserve the original filters
-  // when it would push a dynamic or session rule set above the regex quota.
-  if (optionalRegexGroups.size && rules.length > MAX_REGEX_RULES) {
-    const regexRules = rules.filter((rule) => rule.condition.regexFilter);
-    const sessionCount = regexRules.filter((rule) => rule.condition.tabIds).length;
-    if (Math.max(sessionCount, regexRules.length - sessionCount) > MAX_REGEX_RULES) {
-      const appendRegexes = { ...ctx.appendRegexes };
-      for (const id of optionalRegexGroups) delete appendRegexes[id];
-      return compileDynamicRules(state, { ...ctx, appendRegexes });
-    }
+const lookup = <T>(m: Record<string, T> | undefined, id: string) =>
+  m && Object.hasOwn(m, id) ? m[id] : undefined;
+function tabs(g: HeaderGroup, ctx: RuleCompilationContext) {
+  const scopes = g.browserFilters?.filter((r) => r.enabled);
+  if (!scopes?.length) return;
+  return (
+    lookup(ctx.tabIdsByGroup, g.id) ?? scopes.filter((r) => r.type === 'tab').map((r) => r.scopeId)
+  );
+}
+const domKeys = [
+  ['initiatorDomains', 'excludedInitiatorDomains'],
+  ['requestDomains', 'excludedRequestDomains'],
+];
+export function domainsFor(g: HeaderGroup) {
+  const lists: Record<string, Set<string>> = {};
+  for (const r of g.domainFilters ?? []) {
+    if (!r.enabled) continue;
+    const d = r.domain
+      .trim()
+      .replace(/^https?:\/\//i, '')
+      .split('/')[0]
+      .replace(/^(?:\*\.)+/, '')
+      .replace(/^\.+|\.+$/g, '')
+      .toLowerCase();
+    const k = domKeys[Number(r.target === 'request')][Number(r.excluded)];
+    if (d) (lists[k] ??= new Set()).add(d);
   }
-  return rules;
+  const out: Record<string, string[]> = {};
+  for (const k in lists) out[k] = [...lists[k]];
+  return out;
+}
+
+const usableHeader = (r: RequestHeaderEntry, t: Target) => {
+  if (!r.enabled || !hasText(r.name)) return false;
+  if (r.operation === 'remove') return true;
+  if (t === 'request' && r.operation === 'append' && !isRequestHeaderAppendSupported(r.name))
+    return false;
+  return !CONTROL_CHARS.test(r.value) && (r.allowEmptyValue || hasText(r.value));
+};
+const usableDir = (r: model.CspDirective) =>
+  r.enabled && hasText(r.name) && !CONTROL_CHARS.test(r.value);
+const usableCookie = (r: model.CookieEntry) => usableDir(r) && !CONTROL_CHARS.test(r.attributes);
+const usableRedir = (r: UrlRedirect) => r.enabled && regex.isValidRedirectTarget(r.targetUrl);
+export function countEnabledHeaderEntries(items: RequestHeaderEntry[], target: Target) {
+  let n = 0;
+  for (let i = 0; i < items.length; i++) if (usableHeader(items[i], target)) n++;
+  return n;
 }
 
 export function countEnabledGroupRules(
   g: HeaderGroup,
-  arg: number | Pick<RuleCompilationContext, 'now' | 'tabIdsByGroup'> = Date.now(),
-): number {
-  const now = typeof arg === 'number' ? arg : (arg.now ?? Date.now());
-  const tabs = typeof arg === 'number' ? undefined : arg.tabIdsByGroup;
-  if (!isGroupActive(g, now)) return 0;
-  if (tabs !== undefined && resolveGroupTabIds(g, groupEntry(tabs, g.id))?.length === 0) return 0;
-  const hasFilters = g.filters.some(isUsableFilter);
+  opts: number | RuleCompilationContext = Date.now(),
+) {
+  const ctx = typeof opts === 'number' ? { now: opts } : opts;
+  if (!model.isProfileEnabled(g, ctx.now) || !g.resourceTypes.length) return 0;
+  if (ctx.tabIdsByGroup && tabs(g, ctx)?.length === 0) return 0;
+  const scoped = g.filters.some((r) => r.enabled && hasText(r.pattern));
   return (
     countEnabledHeaderEntries(g.requestHeaders, 'request') +
     countEnabledHeaderEntries(g.responseHeaders, 'response') +
-    (g.requestCookies || []).filter(isUsableCookie).length +
-    (g.responseCookies || []).filter(isUsableCookie).length +
-    (toCspHeaders(g).length ? 1 : 0) +
-    g.redirects.filter(
-      (r) => isUsableRedirect(r) && (Boolean(r.sourcePattern?.trim()) || hasFilters),
-    ).length
+    (g.requestCookies?.filter(usableCookie).length ?? 0) +
+    (g.responseCookies?.filter(usableCookie).length ?? 0) +
+    Number(!!g.cspDirectives?.some(usableDir)) +
+    g.redirects.filter((r) => usableRedir(r) && (scoped || r.sourcePattern?.trim())).length
   );
 }
+export const countEnabledRules = (s: HeaderState, ctx: RuleCompilationContext = {}) =>
+  s.groups.reduce((sum, g) => sum + countEnabledGroupRules(g, ctx), 0);
 
-export const countEnabledRules = (
-  s: HeaderState,
-  ctx: Pick<RuleCompilationContext, 'now' | 'tabIdsByGroup'> = {},
-): number => s.groups.reduce((n, g) => n + countEnabledGroupRules(g, ctx), 0);
-export const countEnabledHeaderEntries = (
-  headers: RequestHeaderEntry[],
-  target: HeaderTarget,
-): number => headers.filter((h) => isUsableHeader(h, target)).length;
-export const countEnabledRedirectEntries = (redirects: UrlRedirect[]): number =>
-  redirects.filter(isUsableRedirect).length;
-
-function partitionLayers(
-  headers: RequestHeaderEntry[],
-  target: HeaderTarget,
-): chrome.declarativeNetRequest.ModifyHeaderInfo[][] {
-  const layers: chrome.declarativeNetRequest.ModifyHeaderInfo[][] = [];
-  const counts = new Map<string, number>();
-  for (const h of headers) {
-    if (!isUsableHeader(h, target)) continue;
-    const key = h.name.trim().toLowerCase();
-    const idx = counts.get(key) ?? 0;
-    counts.set(key, idx + 1);
-    const header = target === 'request' && h.operation === 'append' ? key : h.name.trim();
-    (layers[idx] ??= []).push(
-      h.operation === 'remove'
-        ? { header, operation: 'remove' }
-        : { header, operation: h.operation, value: h.value },
-    );
+// Duplicate names need separate priorities. Different names and directions share one layer.
+function headerActions(g: HeaderGroup, ctx: RuleCompilationContext) {
+  const actions: Action[] = [];
+  const res = (v: string) => resolveDynamicValues(v, ctx);
+  for (const target of ['request', 'response'] as const) {
+    const counts = new Map<string, number>();
+    const key = `${target}Headers` as const;
+    const add = (name: string, op: model.HeaderOperation, value: string) => {
+      const lower = name.toLowerCase();
+      const idx = counts.get(lower) ?? 0;
+      counts.set(lower, idx + 1);
+      const header = target === 'request' && op === 'append' ? lower : name;
+      const list = ((actions[idx] ??= { type: 'modifyHeaders' })[key] ??= []);
+      list.push(op === 'remove' ? { header, operation: op } : { header, operation: op, value });
+    };
+    for (const h of g[key])
+      if (usableHeader(h, target))
+        add(h.name.trim(), h.operation, h.operation === 'remove' ? '' : res(h.value));
+    for (const c of g[`${target}Cookies` as const] ?? []) {
+      if (!usableCookie(c)) continue;
+      const attrs = target === 'response' ? c.attributes.trim() : '';
+      const val = `${c.name.trim()}=${res(c.value)}`;
+      add(
+        target === 'request' ? 'Cookie' : 'Set-Cookie',
+        c.operation,
+        attrs ? `${val}; ${res(attrs)}` : val,
+      );
+    }
+    const csp = target === 'response' ? g.cspDirectives?.filter(usableDir) : undefined;
+    if (csp?.length)
+      add(
+        'Content-Security-Policy',
+        'set',
+        csp.map((d) => `${d.name.trim()} ${res(d.value.trim())}`.trimEnd()).join('; '),
+      );
   }
-  return layers;
+  return actions;
 }
 
-function buildFilterTargets(filters: UrlFilter[], resolvedRegex?: string[]): CompiledFilter[] {
-  const targets: CompiledFilter[] = [];
+const regexCond = (v: string): Condition => ({
+  regexFilter: regex.toChromeRegex(v),
+  isUrlFilterCaseSensitive: true,
+});
+const makeCond = (v: string, t?: model.FilterMatchType): Condition =>
+  regex.isRegexFilterTarget(v, t) ? regexCond(v) : { urlFilter: v };
+
+function targets(rows: model.UrlFilter[], chunks?: string[]) {
+  const out: Condition[] = [];
   const seen = new Set<string>();
-  for (const filter of filters) {
-    if (!isUsableFilter(filter)) continue;
-    const target = compileFilter(filter.pattern, filter.matchType);
-    const useChunks = target.kind === 'regex' && resolvedRegex?.length;
-    const pattern = target.kind === 'url' ? target.pattern.toLowerCase() : target.pattern;
-    const key = useChunks ? 'chunks' : target.kind + ':' + pattern;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    if (useChunks) {
-      for (const pattern of resolvedRegex) targets.push({ kind: 'regex', pattern });
-    } else {
-      targets.push(target);
+  const push = (k: string, c: Condition) => !seen.has(k) && (seen.add(k), out.push(c));
+  let combined = false;
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i];
+    const v = r.enabled ? r.pattern.trim() : '';
+    if (!v) continue;
+    if (r.matchType !== 'regex' && (r.matchType || !v.startsWith('^')))
+      push(v.toLowerCase(), { urlFilter: v });
+    else if (!chunks?.length) {
+      const c = regexCond(v);
+      push('r:' + c.regexFilter!, c);
+    } else if (!combined) {
+      combined = true;
+      for (const ch of chunks) push('r:' + ch, regexCond(ch));
     }
   }
-  return targets;
+  return out;
 }
 
-// DNR applies every matching append rule, even for alternatives in one profile.
-function removeContainedFilters(filters: CompiledFilter[]): CompiledFilter[] {
+// Chrome applies all matching append actions. A shorter literal may already cover a URL.
+function distinct(filters: Condition[]) {
   if (filters.length < 2) return filters;
-  const wildcard = filters.find((filter) => filter.kind === 'url' && /^\*+$/.test(filter.pattern));
-  if (wildcard) return [wildcard];
-  const literals = filters
-    .filter((filter) => filter.kind === 'url' && !/[|*^]/.test(filter.pattern))
-    .map((filter) => filter.pattern.toLowerCase());
-  return filters.filter((filter) => {
-    if (filter.kind !== 'url') return true;
-    const pattern = filter.pattern.toLowerCase();
-    return !literals.some(
-      (literal) => literal.length < pattern.length && pattern.includes(literal),
-    );
+  let minLit = Infinity;
+  let maxUrl = 0;
+  for (let i = 0; i < filters.length; i++) {
+    const u = filters[i].urlFilter;
+    if (!u) continue;
+    if (u.charCodeAt(0) === 42 && /^\*+$/.test(u)) return [filters[i]];
+    if (u.length > maxUrl) maxUrl = u.length;
+    if (!/[|*^]/.test(u) && u.length < minLit) minLit = u.length;
+  }
+  if (minLit >= maxUrl) return filters;
+  const lits = filters
+    .flatMap((f) => (f.urlFilter && !/[|*^]/.test(f.urlFilter) ? [f.urlFilter.toLowerCase()] : []))
+    .sort((a, b) => a.length - b.length);
+  return filters.filter(({ urlFilter }) => {
+    if (!urlFilter || urlFilter.length <= minLit) return true;
+    const url = urlFilter.toLowerCase();
+    for (const lit of lits) {
+      if (lit.length >= url.length) break;
+      if (url.includes(lit)) return false;
+    }
+    return true;
   });
 }
 
-function resolveGroupTabIds(g: HeaderGroup, resolved: number[] | undefined): number[] | undefined {
-  const scopes = (g.browserFilters || []).filter((f) => f.enabled);
-  return scopes.length
-    ? (resolved ?? scopes.filter((f) => f.type === 'tab').map((f) => f.scopeId))
-    : undefined;
-}
+const appending = (h: chrome.declarativeNetRequest.ModifyHeaderInfo) => h.operation === 'append';
 
-function buildBaseCondition(
-  g: HeaderGroup,
-  resolvedTabs: number[] | undefined,
-): chrome.declarativeNetRequest.RuleCondition | undefined {
-  const cond: chrome.declarativeNetRequest.RuleCondition = { resourceTypes: g.resourceTypes };
-  const domains = (g.domainFilters || []).filter((f) => f.enabled && f.domain.trim());
-  const buckets = [
-    ['requestDomains', 'request', false],
-    ['excludedRequestDomains', 'request', true],
-    ['initiatorDomains', 'tab', false],
-    ['excludedInitiatorDomains', 'tab', true],
-  ] as const;
-  for (const [key, target, excluded] of buckets) {
-    const list = [
-      ...new Set(
-        domains
-          .filter((f) => f.target === target && f.excluded === excluded)
-          .map((f) => normalizeDomain(f.domain))
-          .filter(Boolean),
-      ),
-    ];
-    if (list.length) cond[key] = list;
+export function compileDynamicRules(state: HeaderState, ctx: RuleCompilationContext = {}): Rule[] {
+  const rules: Rule[] = [];
+  const optional = new Set<string>();
+  const now = ctx.now ?? Date.now();
+  const totals = { dynamic: 0, session: 0 };
+  const regexes = { dynamic: 0, session: 0 };
+  for (const g of state.groups) {
+    if (!model.isProfileEnabled(g, now) || !g.resourceTypes.length) continue;
+    const ids = tabs(g, ctx);
+    if (ids?.length === 0) continue;
+    const base: Condition = { resourceTypes: g.resourceTypes, ...domainsFor(g) };
+    if (ids) base.tabIds = [...new Set(ids)];
+    if (g.requestMethods?.length) base.requestMethods = g.requestMethods;
+    const kind = base.tabIds ? 'session' : 'dynamic';
+    const add = (action: Action, filter: Condition) => {
+      if (++totals[kind] > 5000)
+        throw new Error(`Chrome allows up to 5000 ${kind} header and redirect rules.`);
+      if (filter.regexFilter) regexes[kind]++;
+      const id = rules.length + 1;
+      rules.push({ id, priority: 10_000_001 - id, action, condition: { ...base, ...filter } });
+    };
+    const filters = targets(g.filters, lookup(ctx.regexFiltersByGroup, g.id));
+    const actions = headerActions(g, ctx);
+    const append = lookup(ctx.appendRegexes, g.id);
+    let matches = filters.length ? filters : [{}];
+    if (
+      actions.some((a) => a.requestHeaders?.some(appending) || a.responseHeaders?.some(appending))
+    ) {
+      if (append && filters.every((f) => f.urlFilter)) optional.add(g.id);
+      matches = append ? [regexCond(append)] : distinct(matches);
+    }
+    for (const action of actions) for (const filter of matches) add(action, filter);
+    let individual: Condition[] | undefined;
+    for (const r of g.redirects) {
+      if (!usableRedir(r)) continue;
+      const src = r.sourcePattern?.trim();
+      const url = r.targetUrl.trim();
+      const sub = regex.usesRegexSubstitution(r);
+      const sources = src
+        ? [makeCond(src, r.sourceType)]
+        : sub
+          ? (individual ??= targets(g.filters))
+          : filters;
+      for (const f of sources)
+        add(
+          {
+            type: 'redirect',
+            redirect: f.regexFilter && sub ? { regexSubstitution: url } : { url },
+          },
+          f,
+        );
+    }
   }
-  if (g.requestMethods?.length) cond.requestMethods = g.requestMethods;
-  const tabIds = resolveGroupTabIds(g, resolvedTabs);
-  if (tabIds !== undefined) {
-    if (!tabIds.length) return undefined;
-    cond.tabIds = [...new Set(tabIds)];
-  }
-  return cond;
-}
-
-function toCookieHeader(
-  c: CookieEntry,
-  t: HeaderTarget,
-  ctx: RuleCompilationContext,
-): RequestHeaderEntry {
-  const attrs = t === 'response' ? c.attributes.trim() : '';
-  return {
-    id: c.id,
-    enabled: isUsableCookie(c),
-    name: t === 'request' ? 'Cookie' : 'Set-Cookie',
-    value: `${c.name.trim()}=${resolveDynamicValues(c.value, ctx)}${attrs ? `; ${resolveDynamicValues(attrs, ctx)}` : ''}`,
-    operation: c.operation,
-  };
-}
-
-function toCspHeaders(g: HeaderGroup, ctx: RuleCompilationContext = {}): RequestHeaderEntry[] {
-  const value = (g.cspDirectives || [])
-    .filter((d) => d.enabled && Boolean(d.name.trim()) && !CONTROL_CHARS.test(d.value))
-    .map(
-      (d) =>
-        `${d.name.trim()}${d.value.trim() ? ` ${resolveDynamicValues(d.value.trim(), ctx)}` : ''}`,
-    )
-    .join('; ');
-  return value
-    ? [
-        {
-          id: `csp-${g.id}`,
-          enabled: true,
-          name: 'Content-Security-Policy',
-          value,
-          operation: 'set',
-        },
-      ]
-    : [];
+  if (Math.max(regexes.dynamic, regexes.session) <= 1000) return rules;
+  if (!optional.size) throw new Error('Chrome allows up to 1000 regex rules per rule set.');
+  const appendRegexes = { ...ctx.appendRegexes };
+  for (const id of optional) delete appendRegexes[id];
+  return compileDynamicRules(state, { ...ctx, appendRegexes });
 }

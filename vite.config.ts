@@ -12,6 +12,8 @@ export default defineConfig({
     },
   },
   build: {
+    target: 'chrome120',
+    modulePreload: { polyfill: false },
     emptyOutDir: true,
     rollupOptions: {
       input: {
@@ -54,7 +56,7 @@ export default defineConfig({
             },
             {
               name: 'tailwind-merge',
-              message: 'Use clsx via @/lib/utils instead of tailwind-merge.',
+              message: 'Use Svelte class arrays for conditional styles.',
             },
           ],
         },

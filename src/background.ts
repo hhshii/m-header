@@ -1,187 +1,133 @@
-import { hasDynamicBrowserScope, resolveTabIdsByGroup } from './lib/browser-scope';
-import {
-  createDraftPromoter,
-  createEditorPortGate,
-  createRuleSynchronizer,
-} from './lib/background-sync';
-import {
-  resolveAppendRegexes,
-  resolveRegexFiltersByGroup,
-  validateChromeRegexes,
-} from './lib/regex-filters';
-import {
-  applyAndPersistHeaderState,
-  discardMatchingHeaderDraft,
-  hasActiveSyncStateChange,
-  HEADER_DRAFT_STORAGE_KEY,
-  HEADER_STATE_STORAGE_KEY,
-  loadHeaderDraft,
-  loadHeaderState,
-  normalizeHeaderState,
-  persistCommittedHeaderState,
-  resolveSyncedStateFromChanges,
-} from './lib/storage';
-import type { HeaderState, SaveResult } from './lib/types';
-import { createSerialQueue } from './lib/utils';
+import * as store from './lib/storage';
+import * as worker from './lib/background-sync';
+import { hasDynamicBrowserScope } from './lib/browser-scope';
+import { resolveRuleContext } from './lib/dnr';
+import { nextExpiry, type HeaderState } from './lib/types';
+import { createSerialQueue, sameValue } from './lib/utils';
 import { validateHeaderState } from './lib/validation';
 
-const AUTO_OFF_ALARM = 'm-header-auto-off';
-const dnr = chrome.declarativeNetRequest;
-let lastAppliedFingerprint = '';
-let dynamicBrowserScopeActive: boolean | null = null;
-let browserScopeRefreshTimer: ReturnType<typeof setTimeout> | undefined;
+const { runtime, alarms, tabs, declarativeNetRequest: dnr, action, storage } = chrome;
+const alarm = 'm-header-auto-off';
+const key = store.HEADER_STATE_STORAGE_KEY;
 const enqueue = createSerialQueue();
+const committed = () => store.loadHeaderState(true);
+let applied: HeaderState | undefined;
+let trackTabs = true;
+let timer: ReturnType<typeof setTimeout> | undefined;
 
-const fail = (error: unknown): SaveResult => ({
-  ok: false,
-  ruleCount: 0,
-  error: error instanceof Error ? error.message : String(error),
-});
-
-const refreshDynamicRules = createRuleSynchronizer({
-  loadState: loadHeaderState,
+const refresh = worker.createRuleSynchronizer({
+  loadState: committed,
+  resolveContext: resolveRuleContext,
   getDynamicRules: () => dnr.getDynamicRules(),
-  updateDynamicRules: (o) => dnr.updateDynamicRules(o),
   getSessionRules: () => dnr.getSessionRules(),
-  updateSessionRules: (o) => dnr.updateSessionRules(o),
-  setBadgeText: (d) => chrome.action.setBadgeText(d),
-  setBadgeBackgroundColor: (d) => chrome.action.setBadgeBackgroundColor(d),
-  scheduleAutoOff,
-  resolveContext: async (state) => {
-    const [tabIdsByGroup, regexFiltersByGroup, appendRegexes] = await Promise.all([
-      resolveTabIdsByGroup(state, (q) => chrome.tabs.query(q)),
-      resolveRegexFiltersByGroup(state, (o) => dnr.isRegexSupported(o)),
-      resolveAppendRegexes(state, (o) => dnr.isRegexSupported(o)),
-    ]);
-    return { tabIdsByGroup, regexFiltersByGroup, appendRegexes };
+  updateDynamicRules: (c) => dnr.updateDynamicRules(c),
+  updateSessionRules: (c) => dnr.updateSessionRules(c),
+  setBadgeText: (d) => action.setBadgeText(d),
+  setBadgeBackgroundColor: (d) => action.setBadgeBackgroundColor(d),
+  async scheduleAutoOff(state, now) {
+    const when = nextExpiry(state, now, true);
+    await (when ? alarms.create(alarm, { when }) : alarms.clear(alarm));
   },
 });
 
-const promoteDraftNow = createDraftPromoter({
-  applyState: applyStateNow,
-  clearDraft: (draft) => discardMatchingHeaderDraft(draft.state, draft.sourceId),
-  getCurrentDraft: loadHeaderDraft,
-  loadCommittedState: loadHeaderState,
-  persistCommitted: (draft) =>
-    persistCommittedHeaderState(draft.state, { sourceId: draft.sourceId }),
-});
-
-const editorPorts = createEditorPortGate({ onLastDisconnect: promoteHeaderDraft });
-
-function promoteHeaderDraft() {
-  void enqueue(async () => {
-    if (!editorPorts.hasActiveEditors()) await promoteDraftNow();
-  }).catch(fail);
+async function install(state: HeaderState) {
+  const issue = validateHeaderState(state)[0];
+  if (issue) return store.failure(issue.message);
+  const res = await refresh(state);
+  applied = state;
+  trackTabs = hasDynamicBrowserScope(state);
+  return res;
 }
 
-chrome.runtime.onConnect?.addListener((port) => editorPorts.handleConnect(port));
-for (const ev of [chrome.runtime.onInstalled, chrome.runtime.onStartup]) {
-  ev.addListener(() => void applyState().then(() => promoteHeaderDraft()));
-}
-chrome.alarms.onAlarm.addListener((alarm) => {
-  if (alarm.name === AUTO_OFF_ALARM) void applyState();
-});
-for (const ev of [
-  chrome.tabs.onCreated,
-  chrome.tabs.onRemoved,
-  chrome.tabs.onAttached,
-  chrome.tabs.onDetached,
-  chrome.tabs.onReplaced,
-]) {
-  ev.addListener(scheduleBrowserScopeRefresh);
-}
-chrome.tabs.onUpdated.addListener(
-  (_id, info) => info.groupId !== undefined && scheduleBrowserScopeRefresh(),
-);
-
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-  if (message?.type === 'M_HEADER_SAVE_STATE') {
-    const { state, sourceId } = message;
-    void enqueue(() => applyAndPersistHeaderState(state, { sourceId }, applyStateNow))
-      .catch(fail)
-      .then(sendResponse);
-    return true;
+async function restore(changes?: Record<string, chrome.storage.StorageChange>) {
+  const local = await store.readLocalProfiles();
+  const remote =
+    local?.syncEnabled !== false &&
+    (await (changes ? store.resolveSyncedStateFromChanges(changes) : store.loadSyncedProfiles()));
+  if (!remote) return changes ? undefined : install(store.normalizeHeaderState(local));
+  const prev = store.normalizeHeaderState(local);
+  const mirrored = !!local && sameValue(remote.state, prev);
+  if (changes && mirrored && sameValue(applied, remote.state)) return;
+  const res = await install(remote.state).catch(store.failure);
+  if (!res.ok) return changes ? res : (await install(prev), res);
+  if (!mirrored) {
+    try {
+      await storage.local.set({ [key]: remote.stored });
+    } catch (e) {
+      await install(prev);
+      throw e;
+    }
   }
-  if (message?.type !== 'M_HEADER_REFRESH_RULES' && message?.type !== 'M_HEADER_APPLY_STATE') {
-    return false;
-  }
-  const state =
-    message.type === 'M_HEADER_APPLY_STATE' ? (message.state as HeaderState) : undefined;
-  void applyState(state).then(sendResponse);
+  return res;
+}
+
+const promote = worker.createDraftPromoter({
+  applyState: install,
+  getCurrentDraft: store.loadHeaderDraft,
+  loadCommittedState: committed,
+  clearDraft: (d) => store.discardMatchingHeaderDraft(d.state, d.sourceId),
+  persistCommitted: (d) => store.persistCommittedHeaderState(d.state, d),
+});
+const run = (fn: () => Promise<unknown>) => enqueue(fn).catch(store.failure);
+const resumeDraft = () =>
+  void run(async () => {
+    if (!ports.hasActiveEditors()) await promote();
+  });
+const ports = worker.createEditorPortGate({ onLastDisconnect: resumeDraft });
+runtime.onConnect?.addListener(ports.handleConnect);
+for (const ev of [runtime.onInstalled, runtime.onStartup])
+  ev.addListener(() => void run(() => restore()).then(resumeDraft));
+
+runtime.onMessage.addListener((msg, _sender, respond) => {
+  const { type, state, sourceId } = msg ?? {};
+  const save = type === 'M_HEADER_SAVE_STATE';
+  const apply = type === 'M_HEADER_APPLY_STATE';
+  if (!save && !apply && type !== 'M_HEADER_REFRESH_RULES') return false;
+  void run(() =>
+    save
+      ? store.applyAndPersistHeaderState(state, { sourceId }, install)
+      : apply && state
+        ? install(state)
+        : restore(),
+  ).then(respond);
   return true;
 });
 
-chrome.storage.onChanged.addListener((changes, areaName) => {
-  if (areaName === 'local') {
-    if (changes[HEADER_DRAFT_STORAGE_KEY]?.newValue && !editorPorts.hasActiveEditors()) {
-      promoteHeaderDraft();
-    }
-    const stateChange = changes[HEADER_STATE_STORAGE_KEY];
-    if (!stateChange) return;
-    if (!stateChange.newValue) {
-      dynamicBrowserScopeActive = null;
-      return void applyState();
-    }
-    const state = normalizeHeaderState(stateChange.newValue);
-    if (JSON.stringify(state) !== lastAppliedFingerprint) {
-      void enqueue(async () => {
-        // A later save may have completed while this storage event was waiting.
-        const current = await loadHeaderState();
-        if (JSON.stringify(current) !== lastAppliedFingerprint) await applyStateNow(current);
-      }).catch(fail);
-    }
-    return;
-  }
-  if (areaName === 'sync' && hasActiveSyncStateChange(changes))
-    void enqueue(() => handleSyncStorageChange(changes)).catch(fail);
+storage.onChanged.addListener((changes, area) => {
+  if (area === 'sync' && store.hasActiveSyncStateChange(changes)) void run(() => restore(changes));
+  if (area !== 'local') return;
+  if (changes[store.HEADER_DRAFT_STORAGE_KEY]?.newValue && !ports.hasActiveEditors()) resumeDraft();
+  if (!(key in changes)) return;
+  const raw = changes[key].newValue;
+  if (raw && sameValue(store.unwrapStored(raw).state, applied)) return;
+  void run(async () => {
+    if (!raw) return restore();
+    const latest = await committed();
+    if (!sameValue(latest, applied)) await install(latest);
+  });
 });
 
-function applyState(state?: HeaderState): Promise<SaveResult> {
-  return enqueue(() => applyStateNow(state)).catch(fail);
+alarms.onAlarm.addListener((ev) => {
+  if (ev.name === alarm) void run(async () => install(await committed()));
+});
+function updateScopes() {
+  if (!trackTabs) return;
+  clearTimeout(timer);
+  timer = setTimeout(
+    () =>
+      void run(async () => {
+        const state = await committed();
+        if ((trackTabs = hasDynamicBrowserScope(state))) await install(state);
+      }),
+    100,
+  );
 }
-
-async function applyStateNow(state?: HeaderState): Promise<SaveResult> {
-  const nextState = state ?? (await loadHeaderState());
-  const issue =
-    validateHeaderState(nextState)[0]?.message ??
-    (await validateChromeRegexes(nextState, (o) => dnr.isRegexSupported(o)));
-  if (issue) return fail(issue);
-  const result = await refreshDynamicRules(nextState);
-  lastAppliedFingerprint = JSON.stringify(nextState);
-  dynamicBrowserScopeActive = hasDynamicBrowserScope(nextState);
-  return result;
-}
-
-async function handleSyncStorageChange(changes: Record<string, chrome.storage.StorageChange>) {
-  const resolved = await resolveSyncedStateFromChanges(changes);
-  if (!resolved) return;
-  if (JSON.stringify(resolved.state) !== lastAppliedFingerprint) {
-    const result = await applyStateNow(resolved.state);
-    if (!result.ok) return;
-  }
-  await chrome.storage.local
-    .set({ [HEADER_STATE_STORAGE_KEY]: resolved.stored })
-    .catch(() => undefined);
-}
-
-function scheduleBrowserScopeRefresh() {
-  if (dynamicBrowserScopeActive === false) return;
-  clearTimeout(browserScopeRefreshTimer);
-  browserScopeRefreshTimer = setTimeout(() => {
-    browserScopeRefreshTimer = undefined;
-    void enqueue(async () => {
-      if (dynamicBrowserScopeActive === false) return;
-      const state = await loadHeaderState();
-      dynamicBrowserScopeActive = hasDynamicBrowserScope(state);
-      if (dynamicBrowserScopeActive) await applyStateNow(state);
-    }).catch(fail);
-  }, 100);
-}
-
-async function scheduleAutoOff(state: HeaderState, compiledAt: number) {
-  const times = state.groups
-    .filter((g) => g.enabled && g.autoOffAt && g.autoOffAt > compiledAt)
-    .map((g) => g.autoOffAt!);
-  if (times.length) await chrome.alarms.create(AUTO_OFF_ALARM, { when: Math.min(...times) });
-  else await chrome.alarms.clear(AUTO_OFF_ALARM);
-}
+for (const ev of [
+  tabs.onCreated,
+  tabs.onRemoved,
+  tabs.onAttached,
+  tabs.onDetached,
+  tabs.onReplaced,
+])
+  ev.addListener(updateScopes);
+tabs.onUpdated.addListener((_id, change) => change.groupId !== undefined && updateScopes());

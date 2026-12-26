@@ -1,22 +1,96 @@
-import { countEnabledGroupRules, normalizeDomain } from '@/lib/dnr';
-import { isRegexFilterTarget } from '@/lib/regex-filters';
-import {
-  DEFAULT_RESOURCE_TYPES,
-  isProfileEnabled,
-  RESOURCE_TYPES,
-  type CookieEntry,
-  type CspDirective,
-  type HeaderGroup,
-  type HeaderOperation,
-  type HeaderState,
-  type RequestHeaderEntry,
-  type ResourceType,
-  type UrlFilter,
-  type UrlRedirect,
+import { countEnabledGroupRules, domainsFor } from '@/lib/dnr';
+import { isRegexFilterTarget, isValidRedirectTarget, splitUrlFilter } from '@/lib/regex-filters';
+import { normalizeHeaderState } from '@/lib/storage';
+import * as model from '@/lib/types';
+import type {
+  HeaderGroup as Group,
+  HeaderState as State,
+  RequestHeaderEntry as Header,
 } from '@/lib/types';
-import { isValidRedirectTarget, splitUrlFilter } from '@/lib/url-patterns';
 import { createId } from '@/lib/utils';
 import { validateHeaderState } from '@/lib/validation';
+
+export const pluralize = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
+export const isStateReadyToApply = (s: State) => !validateHeaderState(s).length;
+export const isResourceFilterVisible = (sel: Group['resourceTypes']) =>
+  sel.length !== model.RESOURCE_TYPES.length || new Set(sel).size !== sel.length;
+export const createGroup = (i: number) =>
+  normalizeHeaderState({ groups: [{ id: createId('profile'), name: 'Profile ' + i }] }).groups[0];
+
+export function duplicateGroup(group: Group) {
+  const copy = structuredClone(group);
+  copy.id = createId('profile');
+  copy.name += ' Copy';
+  for (const key of model.RULE_LISTS) for (const row of copy[key] ?? []) row.id = createId('rule');
+  return copy;
+}
+export const setProfileTimer = (g: Group, autoOffAt?: number) => ({
+  ...g,
+  enabled: model.isProfileEnabled(g),
+  autoOffAt,
+});
+export function setProfileEnabled(g: Group, enabled: boolean) {
+  const copy = { ...g, enabled };
+  if (enabled && (copy.autoOffAt ?? Infinity) <= Date.now()) delete copy.autoOffAt;
+  return copy;
+}
+export const setAllGroupsEnabled = (s: State, on: boolean) => ({
+  ...s,
+  groups: s.groups.map((g) => setProfileEnabled(g, on)),
+});
+export const enableOnlyGroup = (s: State, id: string) =>
+  s.groups.some((g) => g.id === id)
+    ? { ...s, activeGroupId: id, groups: s.groups.map((g) => setProfileEnabled(g, g.id === id)) }
+    : s;
+export function removeGroup(s: State, id: string) {
+  const groups = s.groups.slice();
+  const i = groups.findIndex((g) => g.id === id);
+  if (i < 0 || groups.length === 1) return s;
+  groups.splice(i, 1);
+  const next = groups[i] ?? groups.at(-1)!;
+  return { ...s, groups, activeGroupId: id === s.activeGroupId ? next.id : s.activeGroupId };
+}
+
+export const createFilter = (pattern = ''): model.UrlFilter => ({
+  id: createId('filter'),
+  enabled: true,
+  pattern,
+  matchType: pattern.startsWith('^') ? 'regex' : 'contains',
+});
+export function isNamedHeader(h: Header, name: string) {
+  const s = h.name;
+  if (s.length < name.length) return false;
+  const c = s.charCodeAt(0);
+  if (c > 32 && (c | 32) !== (name.charCodeAt(0) | 32)) return false;
+  return s.trim().toLowerCase() === name.toLowerCase();
+}
+export function upsertNamedHeader(headers: Header[], name: string, patch: Partial<Header>) {
+  const first = headers.find((h) => isNamedHeader(h, name));
+  if (first) return headers.map((h) => (h === first ? { ...h, ...patch, name } : h));
+  return [
+    ...headers,
+    { id: createId('header'), enabled: true, value: '', operation: 'set', ...patch, name },
+  ];
+}
+
+const order = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+const cmp = (a: string, b: string) => order.compare(a.trim(), b.trim());
+export const sortHeaders = (items: Header[]) =>
+  [...items].sort(
+    (a, b) => cmp(a.name, b.name) || cmp(a.value, b.value) || cmp(a.operation, b.operation),
+  );
+export const sortBy = <T>(items: T[], key: (item: T) => string) =>
+  [...items].sort((a, b) => cmp(key(a), key(b)));
+export const toggleOrdered = <T>(all: readonly T[], cur: T[], item: T, on: boolean) =>
+  all.filter((v) => (v === item ? on : cur.includes(v)));
+
+export function downloadJson(text: string) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+  a.download = `ghc-${new Date().toISOString().slice(0, 10)}.json`;
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
 
 export type ActiveTabInfo = {
   url: string;
@@ -25,272 +99,70 @@ export type ActiveTabInfo = {
   windowId?: number;
   groupId?: number;
 };
-export type TabMatchSummary =
-  | { kind: 'unavailable' | 'paused' | 'no-rules' }
+type Match =
+  | { kind: 'paused' | 'no-rules' | 'unavailable' }
   | { kind: 'unmatched'; hostname: string }
   | { kind: 'matched'; hostname: string; profileNames: string[] };
 
-export const pluralize = (n: number, singular: string, plural = `${singular}s`): string =>
-  `${n} ${n === 1 ? singular : plural}`;
-export const isStateReadyToApply = (state: HeaderState): boolean =>
-  validateHeaderState(state).length === 0;
-
-export const createGroup = (index: number): HeaderGroup => ({
-  id: createId('profile'),
-  name: `Profile ${index}`,
-  enabled: true,
-  requestHeaders: [],
-  responseHeaders: [],
-  filters: [],
-  domainFilters: [],
-  browserFilters: [],
-  requestMethods: [],
-  requestCookies: [],
-  responseCookies: [],
-  cspDirectives: [],
-  redirects: [],
-  resourceTypes: [...DEFAULT_RESOURCE_TYPES],
-});
-
-const cloneList = <T extends { id: string }>(items: T[] | undefined, prefix: string): T[] =>
-  (items || []).map((item) => ({ ...item, id: createId(prefix) }));
-
-export const duplicateGroup = (g: HeaderGroup): HeaderGroup => ({
-  ...g,
-  id: createId('profile'),
-  name: `${g.name} Copy`,
-  requestHeaders: cloneList(g.requestHeaders, 'header'),
-  responseHeaders: cloneList(g.responseHeaders, 'header'),
-  filters: cloneList(g.filters, 'filter'),
-  domainFilters: cloneList(g.domainFilters, 'domain'),
-  browserFilters: cloneList(g.browserFilters, 'scope'),
-  requestCookies: cloneList(g.requestCookies, 'cookie'),
-  responseCookies: cloneList(g.responseCookies, 'cookie'),
-  cspDirectives: cloneList(g.cspDirectives, 'csp'),
-  redirects: cloneList(g.redirects, 'redirect'),
-  requestMethods: [...(g.requestMethods || [])],
-  resourceTypes: [...g.resourceTypes],
-});
-
-export { isProfileEnabled };
-
-export const setProfileTimer = (
-  group: HeaderGroup,
-  autoOffAt: number | undefined,
-): HeaderGroup => ({
-  ...group,
-  enabled: isProfileEnabled(group, Date.now()),
-  autoOffAt,
-});
-
-export const setProfileEnabled = (group: HeaderGroup, enabled: boolean): HeaderGroup => ({
-  ...group,
-  enabled,
-  ...(enabled && group.autoOffAt !== undefined && group.autoOffAt <= Date.now()
-    ? { autoOffAt: undefined }
-    : {}),
-});
-
-export const enableOnlyGroup = (s: HeaderState, id: string): HeaderState =>
-  s.groups.some((g) => g.id === id)
-    ? { ...s, activeGroupId: id, groups: s.groups.map((g) => setProfileEnabled(g, g.id === id)) }
-    : s;
-
-export const setAllGroupsEnabled = (s: HeaderState, enabled: boolean): HeaderState => ({
-  ...s,
-  groups: s.groups.map((g) => setProfileEnabled(g, enabled)),
-});
-
-export function removeGroup(s: HeaderState, id: string): HeaderState {
-  const idx = s.groups.length > 1 ? s.groups.findIndex((g) => g.id === id) : -1;
-  if (idx < 0) return s;
-  const groups = s.groups.filter((g) => g.id !== id);
-  return {
-    ...s,
-    groups,
-    activeGroupId:
-      s.activeGroupId === id ? groups[Math.min(idx, groups.length - 1)].id : s.activeGroupId,
-  };
-}
-
-export const createHeader = (
-  name = '',
-  operation: HeaderOperation = 'set',
-): RequestHeaderEntry => ({ id: createId('header'), enabled: true, name, value: '', operation });
-export const createFilter = (pattern = ''): UrlFilter => ({
-  id: createId('filter'),
-  enabled: true,
-  pattern,
-  matchType: pattern.startsWith('^') ? 'regex' : 'contains',
-});
-export const createRedirect = (): UrlRedirect => ({
-  id: createId('redirect'),
-  enabled: true,
-  sourcePattern: '',
-  sourceType: 'contains',
-  targetUrl: '',
-});
-export const createCookie = (operation: CookieEntry['operation']): CookieEntry => ({
-  id: createId('cookie'),
-  enabled: true,
-  name: '',
-  value: '',
-  attributes: '',
-  operation,
-});
-export const createCspDirective = (): CspDirective => ({
-  id: createId('csp'),
-  enabled: true,
-  name: 'default-src',
-  value: "'self'",
-});
-
-export const patchItem = <T extends { id: string }>(
-  items: T[],
-  id: string,
-  patch: Partial<T>,
-): T[] => items.map((i) => (i.id === id ? { ...i, ...patch } : i));
-export const compareText = (a: string, b: string): number =>
-  a.trim().localeCompare(b.trim(), undefined, { numeric: true, sensitivity: 'base' });
-export const sortHeaders = (items: RequestHeaderEntry[]): RequestHeaderEntry[] =>
-  [...items].sort(
-    (a, b) =>
-      compareText(a.name, b.name) ||
-      compareText(a.value, b.value) ||
-      compareText(a.operation, b.operation),
-  );
-export const sortBy = <T>(items: T[], sel: (item: T) => string): T[] =>
-  [...items].sort((a, b) => compareText(sel(a), sel(b)));
-
-export function toggleOrdered<T>(
-  order: readonly T[],
-  current: T[],
-  item: T,
-  enabled: boolean,
-): T[] {
-  const selected = new Set(current);
-  if (enabled) selected.add(item);
-  else selected.delete(item);
-  return order.filter((entry) => selected.has(entry));
-}
-
-export const toggleResourceType = (
-  rts: ResourceType[],
-  rt: ResourceType,
-  enabled: boolean,
-): ResourceType[] => toggleOrdered(RESOURCE_TYPES, rts, rt, enabled);
-export const sortResourceTypes = (rts: ResourceType[]): ResourceType[] =>
-  RESOURCE_TYPES.filter((rt) => rts.includes(rt));
-export const isResourceFilterVisible = (rts: ResourceType[]): boolean =>
-  rts.length !== DEFAULT_RESOURCE_TYPES.length ||
-  DEFAULT_RESOURCE_TYPES.some((rt) => !rts.includes(rt));
-export const isNamedHeader = (h: RequestHeaderEntry, name: string): boolean =>
-  h.name.trim().toLowerCase() === name.toLowerCase();
-export const upsertNamedHeader = (
-  headers: RequestHeaderEntry[],
-  name: string,
-  patch: Partial<RequestHeaderEntry>,
-): RequestHeaderEntry[] => {
-  const shown = headers.find((h) => isNamedHeader(h, name));
-  return shown
-    ? patchItem(headers, shown.id, { ...patch, name })
-    : [...headers, { ...createHeader(name), ...patch, name }];
-};
-
-export function downloadJson(text: string): void {
-  const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
-  Object.assign(document.createElement('a'), {
-    href: url,
-    download: `ghc-${new Date().toISOString().slice(0, 10)}.json`,
-  }).click();
-  URL.revokeObjectURL(url);
-}
-
-const hostMatches = (host: string, domain: string): boolean =>
-  Boolean(domain) && (host === domain || host.endsWith(`.${domain}`));
-
-export function evaluateTabMatch(
-  state: HeaderState,
-  tab: ActiveTabInfo | null,
-  now = Date.now(),
-): TabMatchSummary {
+export function evaluateTabMatch(state: State, tab: ActiveTabInfo | null, now = Date.now()): Match {
   if (!tab) return { kind: 'unavailable' };
-  if (state.groups.length && state.groups.every((g) => !isProfileEnabled(g, now)))
-    return { kind: 'paused' };
   const hostname = tab.hostname.trim().toLowerCase();
-  const profileNames: string[] = [];
+  const url = tab.url.split('#', 1)[0];
+  const ids = { tab: tab.tabId, window: tab.windowId, 'tab-group': tab.groupId };
+  const names: string[] = [];
+  const hostMatch = (h: string) => h === hostname || hostname.endsWith('.' + h);
+  let enabled = false;
   let hasRules = false;
   for (const g of state.groups) {
-    const activeCount = countEnabledGroupRules(g, now);
-    if (!activeCount) continue;
+    if (!model.isProfileEnabled(g, now)) continue;
+    enabled = true;
+    let count = countEnabledGroupRules(g, now);
+    if (!count) continue;
     hasRules = true;
-    if (groupMatchesTab(g, tab, hostname, activeCount)) profileNames.push(g.name);
+    const scopes = g.browserFilters?.filter((r) => r.enabled);
+    if (scopes?.length && !scopes.some((r) => ids[r.type] === r.scopeId)) continue;
+    const doms = Object.entries(domainsFor(g));
+    if (doms.some(([k, hs]) => hs.some(hostMatch) === k.startsWith('excluded'))) continue;
+    let hit = false;
+    for (const r of g.redirects) {
+      const src = r.sourcePattern?.trim();
+      if (!src || !r.enabled || !isValidRedirectTarget(r.targetUrl)) continue;
+      if (matches(src, r.sourceType, url)) {
+        hit = true;
+        break;
+      }
+      count--;
+    }
+    if (!hit && count > 0) {
+      const fs = g.filters.filter((f) => f.enabled && f.pattern.trim());
+      hit = !fs.length || fs.some((f) => matches(f.pattern.trim(), f.matchType, url));
+    }
+    if (hit) names.push(g.name);
   }
-  if (!hasRules) return { kind: 'no-rules' };
-  return profileNames.length
-    ? { kind: 'matched', hostname, profileNames }
+  if (!hasRules) return { kind: enabled || !state.groups.length ? 'no-rules' : 'paused' };
+  return names.length
+    ? { kind: 'matched', hostname, profileNames: names }
     : { kind: 'unmatched', hostname };
 }
 
-function groupMatchesTab(
-  g: HeaderGroup,
-  tab: ActiveTabInfo,
-  host: string,
-  activeCount: number,
-): boolean {
-  const scopes = (g.browserFilters || []).filter((f) => f.enabled);
-  const ids = { tab: tab.tabId, window: tab.windowId, 'tab-group': tab.groupId };
-  if (scopes.length && !scopes.some((f) => ids[f.type] !== undefined && ids[f.type] === f.scopeId))
-    return false;
-
-  const domains = (g.domainFilters || []).filter((f) => f.enabled && f.domain.trim());
-  const matchesHost = (f: (typeof domains)[number]) => hostMatches(host, normalizeDomain(f.domain));
-  if (domains.some((f) => f.excluded && matchesHost(f))) return false;
-  for (const target of ['request', 'tab']) {
-    const included = domains.filter((f) => !f.excluded && f.target === target);
-    if (included.length && !included.some(matchesHost)) return false;
-  }
-
-  const url = tab.url.split('#', 1)[0];
-  // Redirects with their own source bypass the profile's URL filters.
-  let remaining = activeCount;
-  for (const r of g.redirects) {
-    if (!r.enabled || !r.sourcePattern?.trim() || !isValidRedirectTarget(r.targetUrl)) continue;
-    if (urlFilterMatches(r.sourcePattern, r.sourceType, url)) return true;
-    remaining--;
-  }
-  if (!remaining) return false;
-  const filters = g.filters.filter((f) => f.enabled && f.pattern.trim());
-  return !filters.length || filters.some((f) => urlFilterMatches(f.pattern, f.matchType, url));
-}
-
-function urlFilterMatches(
-  pattern: string,
-  matchType: UrlFilter['matchType'],
-  url: string,
-): boolean {
-  const p = pattern.trim();
-  if (!p) return true;
-  if (isRegexFilterTarget(p, matchType)) {
+function matches(pattern: string, type: model.UrlFilter['matchType'], url: string) {
+  if (isRegexFilterTarget(pattern, type)) {
     try {
-      // DNR matches case-insensitively unless the pattern overrides the flag.
-      const flags = /^\(\?([imsU]*)(?:-([imsU]+))?\)/.exec(p);
-      const expression = p.slice(flags?.[0].length ?? 0).replaceAll('(?P<', '(?<');
-      return new RegExp(expression, flags?.[2]?.includes('i') ? '' : 'i').test(url);
+      const f = /^\(\?[imsU]*(?:-([imsU]+))?\)/.exec(pattern);
+      const js = pattern.slice(f?.[0].length ?? 0).replaceAll('(?P<', '(?<');
+      return new RegExp(js, f?.[1]?.includes('i') ? '' : 'i').test(url);
     } catch {
       return false;
     }
   }
-  if (!/[*^|]/.test(p)) return url.toLowerCase().includes(p.toLowerCase());
-  const { prefix, parts, suffix } = splitUrlFilter(p);
-  // Match each wildcard-delimited part in order, without backtracking across wildcards.
-  let rest = url;
-  for (const [index, escaped] of parts.entries()) {
-    const left = index === 0 ? prefix : '';
-    const right = index === parts.length - 1 ? suffix : '';
-    const match = new RegExp(left + escaped + right, 'i').exec(rest);
-    if (!match) return false;
-    rest = rest.slice(match.index + match[0].length);
+  if (!/[*^|]/.test(pattern)) return url.toLowerCase().includes(pattern.toLowerCase());
+  const { prefix, parts, suffix } = splitUrlFilter(pattern);
+  parts[0] = prefix + parts[0];
+  parts[parts.length - 1] += suffix;
+  for (const part of parts) {
+    const hit = new RegExp(part, 'i').exec(url);
+    if (!hit) return false;
+    url = url.slice(hit.index + hit[0].length);
   }
   return true;
 }

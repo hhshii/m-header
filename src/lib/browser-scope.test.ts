@@ -23,6 +23,20 @@ describe('captureCurrentBrowserScope', () => {
 });
 
 describe('resolveTabIdsByGroup & hasDynamicBrowserScope', () => {
+  it('shares one lookup per scope per refresh without pinning old tab membership', async () => {
+    const group = mkGroup({
+      browserFilters: [{ id: 'w', enabled: true, type: 'window', scopeId: 4, label: 'Window 4' }],
+    });
+    const state = mkState([group, { ...group, id: 'other' }]);
+    const query = vi
+      .fn()
+      .mockResolvedValueOnce([{ id: 8 }])
+      .mockResolvedValueOnce([{ id: 9 }]);
+    expect(await resolveTabIdsByGroup(state, query)).toEqual({ g1: [8], other: [8] });
+    expect(await resolveTabIdsByGroup(state, query)).toEqual({ g1: [9], other: [9] });
+    expect(query).toHaveBeenCalledTimes(2);
+  });
+
   it('combines direct tabs with window and tab-group membership and handles empty scopes', async () => {
     const queryTabs = vi.fn(async (q: chrome.tabs.QueryInfo) =>
       q.windowId === 7 ? [{ id: 11 }, { id: 12 }] : q.groupId === 3 ? [{ id: 12 }, { id: 13 }] : [],

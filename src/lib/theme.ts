@@ -1,79 +1,62 @@
 import { hasChromeStorage } from './utils';
 
 export const THEME_STORAGE_KEY = 'mHeaderTheme';
-const THEME_PREFERENCES = ['light', 'dark', 'system'] as const;
-export type ThemePreference = (typeof THEME_PREFERENCES)[number];
-type ResolvedTheme = Exclude<ThemePreference, 'system'>;
+const key = THEME_STORAGE_KEY;
+export type ThemePreference = 'light' | 'dark' | 'system';
+export const normalizeThemePreference = (v: unknown): ThemePreference =>
+  v === 'light' || v === 'dark' ? v : 'system';
+export const resolveTheme = (pref: ThemePreference, dark: boolean) =>
+  pref === 'system' ? (dark ? 'dark' : 'light') : pref;
 
-export const normalizeThemePreference = (value: unknown): ThemePreference =>
-  typeof value === 'string' && (THEME_PREFERENCES as readonly string[]).includes(value)
-    ? (value as ThemePreference)
-    : 'system';
-
-export const resolveTheme = (pref: ThemePreference, systemDark: boolean): ResolvedTheme =>
-  pref === 'system' ? (systemDark ? 'dark' : 'light') : pref;
-
-let themeRevision = 0;
-
-function cacheTheme(pref: ThemePreference): void {
-  themeRevision++;
-  if (typeof window === 'undefined') return;
+let rev = 0;
+function cache(value?: ThemePreference) {
   try {
-    window.localStorage.setItem(THEME_STORAGE_KEY, pref);
+    if (value) window.localStorage.setItem(key, value);
+    return normalizeThemePreference(window.localStorage.getItem(key));
   } catch {
-    // Chrome storage remains source of truth.
+    return value ?? 'system';
   }
 }
-
-export function getCachedThemePreference(): ThemePreference {
-  if (typeof window === 'undefined') return 'system';
-  try {
-    return normalizeThemePreference(window.localStorage.getItem(THEME_STORAGE_KEY));
-  } catch {
-    return 'system';
-  }
-}
-
-export function applyThemePreference(
-  pref: ThemePreference,
-  systemDark = typeof window !== 'undefined' &&
-    window.matchMedia('(prefers-color-scheme: dark)').matches,
-): ResolvedTheme {
-  const resolved = resolveTheme(pref, systemDark);
-  document.documentElement.dataset.theme = resolved;
+export const getCachedThemePreference = () => cache();
+export function applyThemePreference(pref: ThemePreference) {
+  const dark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+  document.documentElement.dataset.theme = resolveTheme(pref, dark);
   document.documentElement.dataset.themePreference = pref;
-  return resolved;
 }
-
-export async function loadThemePreference(): Promise<ThemePreference> {
-  if (!hasChromeStorage()) return getCachedThemePreference();
-  const revision = themeRevision;
-  const pref = normalizeThemePreference(
-    (await chrome.storage.local.get(THEME_STORAGE_KEY))[THEME_STORAGE_KEY],
-  );
-  if (revision !== themeRevision) return getCachedThemePreference();
-  cacheTheme(pref);
-  return pref;
+export async function loadThemePreference() {
+  if (!hasChromeStorage()) return cache();
+  const start = rev;
+  const value = (await chrome.storage.local.get(key))[key];
+  return start === rev ? cache(normalizeThemePreference(value)) : cache();
 }
-
-export async function persistThemePreference(pref: ThemePreference): Promise<void> {
-  if (hasChromeStorage()) await chrome.storage.local.set({ [THEME_STORAGE_KEY]: pref });
-  cacheTheme(pref);
+export async function persistThemePreference(pref: ThemePreference) {
+  const change = ++rev;
+  if (hasChromeStorage()) await chrome.storage.local.set({ [key]: pref });
+  if (change === rev) cache(pref);
 }
-
-export function subscribeThemePreference(listener: (pref: ThemePreference) => void): () => void {
-  const onStorage = (e: StorageEvent) =>
-    e.key === THEME_STORAGE_KEY && listener(normalizeThemePreference(e.newValue));
-  if (!hasChromeStorage() || !chrome.storage.onChanged) {
-    window.addEventListener('storage', onStorage);
-    return () => window.removeEventListener('storage', onStorage);
-  }
-  const onChrome = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
-    if (area !== 'local' || !(THEME_STORAGE_KEY in changes)) return;
-    const pref = normalizeThemePreference(changes[THEME_STORAGE_KEY].newValue);
-    cacheTheme(pref);
-    listener(pref);
+export function watchTheme(listener: (pref: ThemePreference) => void) {
+  const sys = window.matchMedia('(prefers-color-scheme: dark)');
+  const events = hasChromeStorage() && chrome.storage.onChanged;
+  const show = (p: ThemePreference) => {
+    applyThemePreference(p);
+    listener(p);
   };
-  chrome.storage.onChanged.addListener(onChrome);
-  return () => chrome.storage.onChanged.removeListener(onChrome);
+  const refresh = () => show(cache());
+  const onChange = (changes: Record<string, chrome.storage.StorageChange>, area: string) => {
+    if (area === 'local' && key in changes) {
+      rev++;
+      show(cache(normalizeThemePreference(changes[key].newValue)));
+    }
+  };
+  const ac = new AbortController();
+  sys.addEventListener('change', refresh, { signal: ac.signal });
+  if (events) events.addListener(onChange);
+  else window.addEventListener('storage', refresh, { signal: ac.signal });
+  const start = rev;
+  void loadThemePreference().then((v) => start === rev && show(v), refresh);
+  return () => {
+    rev++;
+    ac.abort();
+    if (events) events.removeListener(onChange);
+  };
 }

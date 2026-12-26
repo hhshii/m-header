@@ -1,612 +1,183 @@
 <script lang="ts">
-  import { ContextMenu, DropdownMenu } from 'bits-ui';
-  import AppWindowIcon from '@lucide/svelte/icons/app-window';
-  import ArrowDownAZIcon from '@lucide/svelte/icons/arrow-down-a-z';
-  import ArrowDownLeftIcon from '@lucide/svelte/icons/arrow-down-left';
-  import ArrowUpRightIcon from '@lucide/svelte/icons/arrow-up-right';
-  import BanIcon from '@lucide/svelte/icons/ban';
-  import BracesIcon from '@lucide/svelte/icons/braces';
-  import CheckIcon from '@lucide/svelte/icons/check';
-  import CircleAlertIcon from '@lucide/svelte/icons/circle-alert';
-  import Clock3Icon from '@lucide/svelte/icons/clock-3';
-  import CloudIcon from '@lucide/svelte/icons/cloud';
-  import CodeIcon from '@lucide/svelte/icons/code';
-  import CookieIcon from '@lucide/svelte/icons/cookie';
-  import CopyIcon from '@lucide/svelte/icons/copy';
-  import CrosshairIcon from '@lucide/svelte/icons/crosshair';
-  import DownloadIcon from '@lucide/svelte/icons/download';
-  import EllipsisIcon from '@lucide/svelte/icons/ellipsis';
-  import FileCodeIcon from '@lucide/svelte/icons/file-code';
-  import FolderIcon from '@lucide/svelte/icons/folder';
-  import FunnelIcon from '@lucide/svelte/icons/funnel';
-  import GlobeIcon from '@lucide/svelte/icons/globe';
-  import LayersIcon from '@lucide/svelte/icons/layers';
-  import ListPlusIcon from '@lucide/svelte/icons/list-plus';
-  import Maximize2Icon from '@lucide/svelte/icons/maximize-2';
-  import MonitorIcon from '@lucide/svelte/icons/monitor';
-  import MoonIcon from '@lucide/svelte/icons/moon';
-  import PauseIcon from '@lucide/svelte/icons/pause';
-  import PlayIcon from '@lucide/svelte/icons/play';
-  import PlusIcon from '@lucide/svelte/icons/plus';
-  import PowerIcon from '@lucide/svelte/icons/power';
-  import PowerOffIcon from '@lucide/svelte/icons/power-off';
-  import Redo2Icon from '@lucide/svelte/icons/redo-2';
-  import RefreshCwIcon from '@lucide/svelte/icons/refresh-cw';
-  import RouteIcon from '@lucide/svelte/icons/route';
-  import ShieldCheckIcon from '@lucide/svelte/icons/shield-check';
-  import SlidersHorizontalIcon from '@lucide/svelte/icons/sliders-horizontal';
-  import SunIcon from '@lucide/svelte/icons/sun';
-  import Trash2Icon from '@lucide/svelte/icons/trash-2';
-  import Undo2Icon from '@lucide/svelte/icons/undo-2';
-  import UploadIcon from '@lucide/svelte/icons/upload';
-  import XIcon from '@lucide/svelte/icons/x';
-  import { onMount, tick, type ComponentProps } from 'svelte';
-  import Alert from '@/components/ui/Alert.svelte';
-  import Badge from '@/components/ui/Badge.svelte';
-  import Button from '@/components/ui/Button.svelte';
-  import Checkbox from '@/components/ui/Checkbox.svelte';
-  import Input from '@/components/ui/Input.svelte';
-  import Switch from '@/components/ui/Switch.svelte';
-  import { MENU_CHECK_ITEM, MENU_CONTENT, MENU_HEADING, MENU_INDICATOR, MENU_ITEM, MENU_SEP } from '@/components/ui/menu';
+  import Menu from '@/components/ui/Menu.svelte';
+  import { onMount, tick } from 'svelte';
+  import * as theme from '@/lib/theme';
+  import { isProfileEnabled, type RuleList, type HeaderGroup, type BrowserScopeType } from '@/lib/types';
+  import { countEnabledGroupRules } from '@/lib/dnr';
   import { captureCurrentBrowserScope, getCurrentHostRegex } from '@/lib/browser-scope';
-  import { countEnabledGroupRules, countEnabledHeaderEntries, countEnabledRedirectEntries } from '@/lib/dnr';
-  import { applyThemePreference, getCachedThemePreference, loadThemePreference, persistThemePreference, subscribeThemePreference, type ThemePreference } from '@/lib/theme';
-  import { DEFAULT_RESOURCE_TYPES, REQUEST_METHODS, RESOURCE_TYPES, type BrowserScopeType, type DomainFilter, type HeaderGroup } from '@/lib/types';
-  import { createId } from '@/lib/utils';
-  import ActionPicker, { type PickerAction } from './ActionPicker.svelte';
-  import { EditorSession } from './editor-session.svelte';
-  import { createCookie, createCspDirective, createFilter, createGroup, createHeader, createRedirect, duplicateGroup, enableOnlyGroup, isNamedHeader, isProfileEnabled, isResourceFilterVisible, pluralize, removeGroup, setAllGroupsEnabled, setProfileEnabled, setProfileTimer, sortBy, sortHeaders, sortResourceTypes, upsertNamedHeader, type TabMatchSummary } from './editor-utils';
-  import PixelBrandMark from './PixelBrandMark.svelte';
-  import RuleTables from './RuleTables.svelte';
-  import WorkspaceTransferDialog from './WorkspaceTransferDialog.svelte';
+  import { createId, toErrorMessage } from '@/lib/utils';
+  import type { EditorSession } from './editor-session.svelte';
+  import * as edit from './editor-utils';
+  import ToolsDialog, { type Action } from './ToolsDialog.svelte';
+  import RuleTables, { visibleSections, type SectionMenu, type Preset } from './RuleTables.svelte';
 
-  type SectionConfig = {
-    title: string;
-    kind: ComponentProps<typeof RuleTables>['kind'];
-    headerTarget?: 'request' | 'response';
-    enabled: boolean;
-    badge: string;
-    issues?: number;
-    onToggle: (v: boolean) => void;
-    onAdd: () => void;
-    onSort?: () => void;
-    onClear: () => void;
-  };
+  let { surface, session }: { surface: 'popup' | 'options'; session: EditorSession } = $props();
+  const group = $derived(session.activeGroup), activeId = $derived(session.state.activeGroupId), profiles = $derived(session.state.groups);
+  const anyEnabled = $derived(profiles.some(p => isProfileEnabled(p, session.clockNow))), enabled = $derived(isProfileEnabled(group, session.clockNow));
+  let prevSec: ReturnType<typeof visibleSections> = [];
+  const sections = $derived.by(() => { const n = visibleSections(group); return n.length === prevSec.length && n.every((k, i) => k === prevSec[i]) ? prevSec : (prevSec = n); });
+  const match = $derived(surface === 'popup' ? session.tabMatch : null), problem = $derived(session.loadError || session.actionError || session.saveError);
+  const status = { saving: 'Saving...', error: 'Save failed', pending: 'Unsaved', idle: '', saved: '' };
+  const tabLabel = { unavailable: 'No web page', paused: 'Profiles paused', 'no-rules': 'No enabled rules', unmatched: 'No page match' };
+  let preference = $state(theme.getCachedThemePreference()), menu: Menu, target = $state.raw<SectionMenu | string | null>(null), workspace = $state<HTMLDivElement>();
 
-  const SAVE_LABELS = { saving: 'Saving...', error: 'Save failed', pending: 'Unsaved' } as const;
-  const TAB_MATCH_LABELS = { unavailable: 'No web page', paused: 'Profiles paused', 'no-rules': 'No enabled rules', unmatched: 'No page match' } as const;
-  const NAV_KEYS = new Set(['Tab', 'Escape', 'Enter', ' ', 'Home', 'End']);
-
-  let { surface }: { surface: 'popup' | 'options' } = $props();
-  const session = new EditorSession();
-  let pickerTrigger = $state<HTMLElement | null>(null);
-  let moreOpen = $state(false);
-  let workspaceMenuTrigger = $state<HTMLButtonElement | null>(null);
-  let workspaceScroll = $state<HTMLDivElement>();
-  let profileChangeGen = 0;
-  let themePreference = $state<ThemePreference>(getCachedThemePreference());
-  let themeSelectionChanged = false;
-
-  const group = $derived(session.activeGroup);
-  const issues = $derived(session.issues);
-  const issueList = $derived(session.issueList);
-  const anyProfileEnabled = $derived(session.state.groups.some((i) => isProfileEnabled(i, session.clockNow)));
-  const activeProfileEnabled = $derived(isProfileEnabled(group, session.clockNow));
-  const canOpenOptionsPage = $derived(surface === 'popup' && typeof chrome !== 'undefined' && typeof chrome.runtime?.openOptionsPage === 'function');
-  const saveStatusLabel = $derived(SAVE_LABELS[session.saveState as keyof typeof SAVE_LABELS] ?? '');
-  const tabMatch = $derived(surface === 'popup' ? session.tabMatch : undefined);
-  const countIssues = (items: Array<{ id: string }>) => items.filter((i) => issues.has(i.id)).length;
-  const setEnabled = <T extends { enabled: boolean }>(arr: T[] | undefined, enabled: boolean) => (arr || []).map((i) => ({ ...i, enabled }));
-
-  onMount(() => {
-    void session.initialize();
-    const ac = new AbortController();
-    const root = document.documentElement;
-    let lastX = 0, lastY = 0, hasOrigin = false;
-    const isEditable = (t: EventTarget | null) => t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || (t instanceof HTMLElement && t.isContentEditable);
-    const setPointer = () => { if (root.dataset.inputMode !== 'pointer') root.dataset.inputMode = 'pointer'; };
-
-    root.dataset.inputMode = 'pointer';
-    document.addEventListener('pointerdown', (e) => { lastX = e.clientX; lastY = e.clientY; hasOrigin = true; setPointer(); }, { capture: true, signal: ac.signal });
-    document.addEventListener('pointermove', (e) => {
-      if (!hasOrigin || Math.hypot(e.clientX - lastX, e.clientY - lastY) > 8) {
-        if (hasOrigin) setPointer();
-        lastX = e.clientX; lastY = e.clientY; hasOrigin = true;
-      }
-    }, { capture: true, passive: true, signal: ac.signal });
-    document.addEventListener('keydown', (e) => {
-      if (e.metaKey || e.ctrlKey || e.altKey || (isEditable(e.target) && e.key !== 'Tab' && e.key !== 'Escape')) return;
-      if (NAV_KEYS.has(e.key) || e.key.startsWith('Arrow')) { root.dataset.inputMode = 'keyboard'; hasOrigin = false; }
-    }, { capture: true, signal: ac.signal });
-
-    const sysTheme = window.matchMedia('(prefers-color-scheme: dark)');
-    const applyTheme = () => applyThemePreference(themePreference, sysTheme.matches);
-    const unsubTheme = subscribeThemePreference((pref) => { themePreference = pref; applyTheme(); });
-    void loadThemePreference().then((pref) => { if (!themeSelectionChanged) { themePreference = pref; applyTheme(); } }).catch(() => undefined);
-    sysTheme.addEventListener('change', () => themePreference === 'system' && applyTheme(), { signal: ac.signal });
-    window.addEventListener('pagehide', () => session.flush(), { signal: ac.signal });
-    document.addEventListener('visibilitychange', () => document.visibilityState === 'hidden' && session.flush(), { signal: ac.signal });
-    window.addEventListener('keydown', (e) => {
-      if (!(e.metaKey || e.ctrlKey) || !session.loaded || session.actionPickerMode || session.transferMode !== 'idle') return;
-      const k = e.key.toLowerCase();
-      if (k === 'z' && !isEditable(e.target)) { e.preventDefault(); if (e.shiftKey) session.redo(); else session.undo(); }
-      else if (k === 's') { e.preventDefault(); session.flush(); }
-    }, { signal: ac.signal });
-
-    return () => { ac.abort(); delete root.dataset.inputMode; unsubTheme(); profileChangeGen++; session.destroy(); };
-  });
-
-  async function setThemePreference(preference: ThemePreference) {
-    themeSelectionChanged = true;
-    themePreference = preference;
-    applyThemePreference(preference);
-    moreOpen = false;
-    try {
-      await persistThemePreference(preference);
-    } catch (e) {
-      if (themePreference !== preference) return;
-      themePreference = getCachedThemePreference();
-      applyThemePreference(themePreference);
-      session.actionError = `Theme preference could not be saved: ${e instanceof Error ? e.message : String(e)}`;
+  onMount(() => { const stop = theme.watchTheme(v => (preference = v)); return () => { stop(); session.destroy(); }; });
+  async function setTheme(value: theme.ThemePreference) {
+    preference = value; theme.applyThemePreference(value);
+    try { await theme.persistThemePreference(value); } catch (e) {
+      if (preference === value) { theme.applyThemePreference((preference = theme.getCachedThemePreference())); session.actionError = 'Could not save theme: ' + toErrorMessage(e); }
     }
   }
-
-  async function changeProfile(change: () => void) {
-    const gen = ++profileChangeGen;
-    change();
-    await tick();
-    if (gen === profileChangeGen && workspaceScroll) workspaceScroll.scrollTop = 0;
+  function pulse(e: PointerEvent & { currentTarget: HTMLImageElement }) {
+    if (surface !== 'options' || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const img = e.currentTarget;
+    img.getAnimations().forEach(a => a.cancel());
+    img.style.transformOrigin = `${e.offsetX}px ${e.offsetY}px`;
+    img.animate([{ scale: '0.9' }, { scale: '1.17', filter: 'brightness(1.25)' }, { scale: '1' }], { duration: 480, easing: 'cubic-bezier(.17,.8,.24,1)' });
   }
-
-  async function focusRowById(rowId: string) {
-    await tick();
-    const esc = typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(rowId) : rowId;
-    const row = workspaceScroll?.querySelector<HTMLElement>(`[data-row-id="${esc}"]`);
-    if (!row) return;
-    row.scrollIntoView({ block: 'nearest' });
-    (row.querySelector<HTMLElement>('input:not([disabled]):not([type="checkbox"])') ?? row.querySelector<HTMLElement>('button:not([disabled]), [tabindex="0"]'))?.focus();
+  function shortcut(e: KeyboardEvent) {
+    if (!e.ctrlKey && !e.metaKey) { if (e.key === 'Tab' || e.key.startsWith('Arrow')) document.documentElement.dataset.inputMode = 'keyboard'; return; }
+    if (session.actionPickerMode || session.transferMode !== 'idle' || !session.loaded) return;
+    const k = e.key.toLowerCase();
+    if (k === 's') { e.preventDefault(); session.flush(); }
+    if (k !== 'z' || (e.target instanceof HTMLElement && e.target.matches('input:not([type=checkbox]),textarea,[contenteditable]'))) return;
+    e.preventDefault(); if (e.shiftKey) session.redo(); else session.undo();
   }
-
-  async function jumpToFirstIssue() {
-    const first = issueList[0];
-    if (!first) return;
-    if (first.groupId !== session.state.activeGroupId) session.selectGroup(first.groupId);
-    await focusRowById(first.itemId);
-  }
-
-  const update = (next: HeaderGroup, ck?: string) => session.updateGroup(next.id, () => next, ck ? { coalesceKey: ck } : undefined);
-  const updateCurrentHost = (groupId: string, filterId: string, pattern: string) =>
-    session.updateGroup(groupId, (cur) => ({ ...cur, filters: cur.filters.map((f) => (f.id === filterId ? { ...f, pattern, matchType: 'regex' } : f)) }));
-  const closePicker = (restoreFocus = true) => {
-    session.actionPickerMode = null;
-    if (restoreFocus) void tick().then(() => pickerTrigger?.isConnected && pickerTrigger.focus());
+  const open = (e: MouseEvent | KeyboardEvent, choice: typeof target = null) => {
+    if (e instanceof KeyboardEvent && !['ArrowDown', 'ArrowUp', 'ContextMenu', 'F10'].includes(e.key)) return;
+    target = choice; void menu.open(e);
   };
-  const openPicker = (mode: 'mods' | 'filters') => {
-    pickerTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    moreOpen = false;
+  const profileKey = (e: KeyboardEvent, p: HeaderGroup, i: number) => {
+    if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) return open(e, p.id);
+    if (!e.altKey || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+    e.preventDefault(); const other = profiles[i + (e.key === 'ArrowUp' ? -1 : 1)]; if (other) session.moveGroup(p.id, other.id);
+  };
+  const append = (p: HeaderGroup) => session.commit(s => ({ ...s, activeGroupId: p.id, groups: [...s.groups, p] }));
+  $effect(() => { if (workspace && activeId) workspace.scrollTop = 0; });
+  async function focus(id: string, preset = false) {
+    await tick();
+    const row = workspace?.querySelector<HTMLElement>(`[${preset ? 'data-preset' : 'data-row-id'}="${CSS.escape(id)}"]`);
+    row?.scrollIntoView({ block: 'nearest' });
+    (row?.querySelector<HTMLElement>('[aria-invalid="true"]') ?? row?.querySelector<HTMLElement>('input:enabled:not([type=checkbox])') ?? row?.querySelector<HTMLElement>(':enabled'))?.focus();
+  }
+  function preset(key: Preset) {
+    if (key === 'autoOffAt') session.updateActive(g => edit.setProfileTimer(g, Date.now() + 1800000));
+    if (key === 'requestMethods' && !group.requestMethods?.length) session.updateActive(g => ({ ...g, requestMethods: ['get'] }));
+    if (key === 'resourceTypes' && (!edit.isResourceFilterVisible(group.resourceTypes) || !group.resourceTypes.length)) session.updateActive(g => ({ ...g, resourceTypes: ['main_frame'] }));
+    session.actionPickerMode = null; void focus(key, true);
+  }
+  async function add(key: RuleList, opt?: BrowserScopeType | 'host' | 'exclude') {
+    const orig = group.id, picker = session.actionPickerMode, same = () => orig === group.id && picker === session.actionPickerMode;
     session.actionError = '';
-    session.actionPickerMode = mode;
-  };
-  const appendItem = <K extends keyof HeaderGroup, T extends { id: string }>(key: K, entry: T) => {
-    session.updateActive((v) => ({ ...v, [key]: [...((v[key] as unknown[]) || []), entry] }));
-    closePicker(false);
-    void focusRowById(entry.id);
-  };
-  const applyPreset = (updater: (v: HeaderGroup) => HeaderGroup) => { session.updateActive(updater); closePicker(); };
-
-  async function addAsyncItem(fn: (groupId: string) => Promise<string | undefined>) {
-    let id: string | undefined;
-    try { id = await fn(group.id); } catch (e) { session.actionError = e instanceof Error ? e.message : String(e); }
-    closePicker(!id);
-    if (id) void focusRowById(id);
+    try {
+      const defs: Partial<Record<RuleList, Record<string, unknown>>> = {
+        domainFilters: { domain: '', target: opt === 'tab' ? 'tab' : 'request', excluded: opt === 'exclude' }, redirects: { sourcePattern: '', sourceType: 'contains', targetUrl: '' },
+        cspDirectives: { name: 'default-src', value: "'self'" }, requestCookies: { name: '', value: '', attributes: '', operation: 'append' }, responseCookies: { name: '', value: '', attributes: '', operation: 'set' },
+      };
+      let fields: Record<string, unknown>;
+      if (key === 'browserFilters') fields = await captureCurrentBrowserScope((opt ?? 'tab') as BrowserScopeType);
+      else if (key === 'filters') { const p = await getCurrentHostRegex().catch(() => ''); if (!p && opt === 'host') throw new Error('Current tab does not have an HTTP(S) hostname.'); fields = edit.createFilter(p); }
+      else fields = defs[key] ?? { name: '', value: '', operation: 'set' };
+      if (!same()) return;
+      const row = 'id' in fields ? fields : { id: createId('row'), enabled: true, ...fields };
+      session.updateActive(g => ({ ...g, [key]: [...(g[key] ?? []), row] })); session.actionPickerMode = null; void focus(String(row.id));
+    } catch (e) { if (same()) { session.actionError = toErrorMessage(e); session.actionPickerMode = null; } }
   }
-
-  const addUrlFilter = (requireHost = false) =>
-    addAsyncItem(async (groupId) => {
-      let pattern = '';
-      try { pattern = await getCurrentHostRegex(); } catch (e) { if (requireHost) throw e; }
-      if (!pattern && requireHost) { session.actionError = 'Current tab does not have an HTTP(S) hostname.'; return undefined; }
-      session.actionError = '';
-      const entry = createFilter(pattern);
-      session.updateGroup(groupId, (v) => ({ ...v, filters: [...v.filters, entry] }));
-      return entry.id;
-    });
-
-  const addScope = (type: BrowserScopeType) =>
-    addAsyncItem(async (groupId) => {
-      const captured = await captureCurrentBrowserScope(type);
-      const id = createId('scope');
-      session.updateGroup(groupId, (v) => ({ ...v, browserFilters: [...(v.browserFilters || []), { id, enabled: true, ...captured }] }));
-      return id;
-    });
-
-  const addDomain = (target: DomainFilter['target'], excluded = false) => appendItem('domainFilters', { id: createId('domain'), enabled: true, domain: '', target, excluded });
-  const addCookie = (t: 'request' | 'response') => appendItem(t === 'request' ? 'requestCookies' : 'responseCookies', createCookie(t === 'request' ? 'append' : 'set'));
-  const addMethods = () => applyPreset((v) => ({ ...v, requestMethods: v.requestMethods?.length ? v.requestMethods : ['get'] }));
-  const addResources = () => applyPreset((v) => isResourceFilterVisible(v.resourceTypes) && v.resourceTypes.length ? v : { ...v, resourceTypes: ['main_frame'] });
-  const addAutoOff = () => applyPreset((v) => setProfileTimer(v, Date.now() + 30 * 60_000));
-
-  const toActions = (rows: Array<[string, string, string, PickerAction['icon'], () => void]>): PickerAction[] =>
-    rows.map(([title, description, category, icon, run]) => ({ title, description, category, icon, run }));
-
-  const mods = toActions([
-    ['Request header', 'Modify headers before a request leaves Chrome', 'Headers', ArrowUpRightIcon, () => appendItem('requestHeaders', createHeader())],
-    ['Response header', 'Rewrite headers returned by a server', 'Headers', ArrowDownLeftIcon, () => appendItem('responseHeaders', createHeader())],
-    ['Request cookie', 'Append or set a structured Cookie value', 'Cookies', CookieIcon, () => addCookie('request')],
-    ['Response cookie', 'Create or replace a Set-Cookie header', 'Cookies', SlidersHorizontalIcon, () => addCookie('response')],
-    ['Redirect URL', 'Route matching requests to another URL', 'Routing & Security', RouteIcon, () => appendItem('redirects', createRedirect())],
-    ['Content-Security-Policy', 'Build and test a CSP response header', 'Routing & Security', ShieldCheckIcon, () => appendItem('cspDirectives', createCspDirective())],
-  ]);
-
-  const filters = toActions([
-    ['URL filter', 'Match request URLs with current host or custom pattern', 'URL & Domain', FunnelIcon, () => void addUrlFilter()],
-    ['Current host', 'Start with a regex for the active hostname', 'URL & Domain', CrosshairIcon, () => void addUrlFilter(true)],
-    ['Request domain', 'Include one request hostname', 'URL & Domain', GlobeIcon, () => addDomain('request')],
-    ['Page domain', 'Filter by the request initiator hostname', 'URL & Domain', AppWindowIcon, () => addDomain('tab')],
-    ['Excluded domain', 'Deactivate on a request hostname', 'URL & Domain', BanIcon, () => addDomain('request', true)],
-    ['Current tab', 'Restrict rules to the active tab', 'Browser Scope', LayersIcon, () => void addScope('tab')],
-    ['Tab group', 'Restrict rules to the active tab group', 'Browser Scope', FolderIcon, () => void addScope('tab-group')],
-    ['Browser window', 'Restrict rules to the current window', 'Browser Scope', MonitorIcon, () => void addScope('window')],
-    ['HTTP methods', 'Start with GET requests and refine', 'Request Criteria', BracesIcon, addMethods],
-    ['Resource type', 'Start with main-frame requests only', 'Request Criteria', FileCodeIcon, addResources],
-    ['Auto-off timer', 'Deactivate this profile after 30 minutes', 'Automation', Clock3Icon, addAutoOff],
-  ]);
-
-  const appendProfile = (next: HeaderGroup) => {
-    moreOpen = false;
-    void changeProfile(() => session.commit((s) => ({ ...s, activeGroupId: next.id, groups: [...s.groups, next] })));
+  const actions: Record<'mods' | 'filters', Action[]> = {
+    mods: [
+      ['Request header', 'Modify headers before a request leaves Chrome', 'Headers', 'icon-[lucide--arrow-up-right]', () => add('requestHeaders')],
+      ['Response header', 'Rewrite headers returned by a server', 'Headers', 'icon-[lucide--arrow-down-left]', () => add('responseHeaders')],
+      ['Request cookie', 'Append or set a structured Cookie value', 'Cookies', 'icon-[lucide--cookie]', () => add('requestCookies')],
+      ['Response cookie', 'Create or replace a Set-Cookie header', 'Cookies', 'icon-[lucide--sliders-horizontal]', () => add('responseCookies')],
+      ['Redirect URL', 'Route matching requests to another URL', 'Routing & Security', 'icon-[lucide--route]', () => add('redirects')],
+      ['Content-Security-Policy', 'Build and test a CSP response header', 'Routing & Security', 'icon-[lucide--shield-check]', () => add('cspDirectives')],
+    ],
+    filters: [
+      ['URL filter', 'Match request URLs with current host or custom pattern', 'URL & Domain', 'icon-[lucide--funnel]', () => add('filters')],
+      ['Current host', 'Start with a regex for the active hostname', 'URL & Domain', 'icon-[lucide--crosshair]', () => add('filters', 'host')],
+      ['Request domain', 'Include one request hostname', 'URL & Domain', 'icon-[lucide--globe]', () => add('domainFilters')],
+      ['Page domain', 'Filter by the request initiator hostname', 'URL & Domain', 'icon-[lucide--app-window]', () => add('domainFilters', 'tab')],
+      ['Excluded domain', 'Deactivate on a request hostname', 'URL & Domain', 'icon-[lucide--ban]', () => add('domainFilters', 'exclude')],
+      ['Current tab', 'Restrict rules to the active tab', 'Browser Scope', 'icon-[lucide--layers]', () => add('browserFilters', 'tab')],
+      ['Tab group', 'Restrict rules to the active tab group', 'Browser Scope', 'icon-[lucide--folder]', () => add('browserFilters', 'tab-group')],
+      ['Browser window', 'Restrict rules to the current window', 'Browser Scope', 'icon-[lucide--monitor]', () => add('browserFilters', 'window')],
+      ['HTTP methods', 'Start with GET requests and refine', 'Request Criteria', 'icon-[lucide--braces]', () => preset('requestMethods')],
+      ['Resource type', 'Start with main-frame requests only', 'Request Criteria', 'icon-[lucide--file-code]', () => preset('resourceTypes')],
+      ['Auto-off timer', 'Deactivate this profile after 30 minutes', 'Automation', 'icon-[lucide--clock-3]', () => preset('autoOffAt')],
+    ],
   };
-  const toggleAllProfiles = () => {
-    const next = !anyProfileEnabled;
-    session.commit((s) => setAllGroupsEnabled(s, next));
-    session.showUndoNotice(next ? 'Resumed all profiles' : 'Paused all profiles', true);
-  };
-  const deleteProfile = (groupId = group.id) => {
-    if (session.state.groups.length === 1) return;
-    const removed = session.state.groups.find((i) => i.id === groupId);
-    moreOpen = false;
-    void changeProfile(() => session.commit((s) => removeGroup(s, groupId)));
-    session.showUndoNotice(`Deleted ${removed?.name || 'profile'}`, true);
-  };
-  const clearSection = (label: string, updater: (v: HeaderGroup) => HeaderGroup) => {
-    session.updateActive(updater);
-    session.showUndoNotice(`Cleared ${label}`, true);
-  };
-
-  function onProfileKeydown(e: KeyboardEvent & { currentTarget: HTMLButtonElement }, item: HeaderGroup, index: number, propKeydown?: unknown) {
-    if (typeof propKeydown === 'function') (propKeydown as (ev: KeyboardEvent) => void)(e);
-    if (e.key === 'ContextMenu' || (e.shiftKey && e.key === 'F10')) {
-      e.preventDefault();
-      const r = e.currentTarget.getBoundingClientRect();
-      return e.currentTarget.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: r.right, clientY: r.top, button: 2 }));
-    }
-    const target = e.altKey ? session.state.groups[index + (e.key === 'ArrowUp' ? -1 : e.key === 'ArrowDown' ? 1 : 0)] : undefined;
-    if (target && target.id !== item.id) { e.preventDefault(); session.moveGroup(item.id, target.id); }
-  }
-
-  const describeTabMatch = (m: TabMatchSummary) =>
-    m.kind === 'matched' ? `Page match preview for ${m.hostname} · ${m.profileNames.join(', ')}` : m.kind === 'unmatched' ? `No page match for ${m.hostname}` : m.kind === 'unavailable' ? 'Open an HTTP or HTTPS page to check profile matches.' : undefined;
-
-  const sections = $derived.by<SectionConfig[]>(() => {
-    if (!group) return [];
-    const list: SectionConfig[] = [];
-    const listSec = <K extends 'requestHeaders' | 'responseHeaders' | 'cspDirectives' | 'filters' | 'domainFilters' | 'browserFilters' | 'redirects'>(
-      key: K, title: string, kind: SectionConfig['kind'], badge: string, onAdd: () => void,
-      sortFn: (items: NonNullable<HeaderGroup[K]>) => NonNullable<HeaderGroup[K]>, headerTarget?: 'request' | 'response',
-    ) => {
-      const items = (group[key] || []) as Array<{ id: string; enabled: boolean }>;
-      if (items.length) list.push({
-        title, kind, headerTarget, enabled: items.some((i) => i.enabled), badge, issues: countIssues(items),
-        onToggle: (on) => session.updateActive((v) => ({ ...v, [key]: setEnabled(v[key] as Array<{ enabled: boolean }>, on) })),
-        onAdd, onSort: () => session.updateActive((v) => ({ ...v, [key]: sortFn((v[key] || []) as NonNullable<HeaderGroup[K]>) })),
-        onClear: () => clearSection(title, (v) => ({ ...v, [key]: [] })),
-      });
-    };
-
-    listSec('requestHeaders', 'Request headers', 'headers', `${countEnabledHeaderEntries(group.requestHeaders, 'request')} active`, () => appendItem('requestHeaders', createHeader()), sortHeaders, 'request');
-    listSec('responseHeaders', 'Response headers', 'headers', `${countEnabledHeaderEntries(group.responseHeaders, 'response')} active`, () => appendItem('responseHeaders', createHeader()), sortHeaders, 'response');
-
-    const cookies = [...(group.requestCookies || []), ...(group.responseCookies || [])];
-    if (cookies.length) list.push({
-      title: 'Cookies', kind: 'cookies', enabled: cookies.some((i) => i.enabled),
-      badge: `${cookies.filter((i) => i.enabled && i.name.trim()).length} active`, issues: countIssues(cookies),
-      onToggle: (on) => session.updateActive((v) => ({ ...v, requestCookies: setEnabled(v.requestCookies, on), responseCookies: setEnabled(v.responseCookies, on) })),
-      onAdd: () => addCookie('request'),
-      onSort: () => session.updateActive((v) => ({ ...v, requestCookies: sortBy(v.requestCookies || [], (i) => i.name), responseCookies: sortBy(v.responseCookies || [], (i) => i.name) })),
-      onClear: () => clearSection('Cookies', (v) => ({ ...v, requestCookies: [], responseCookies: [] })),
-    });
-
-    listSec('cspDirectives', 'Content Security Policy', 'csp', `${(group.cspDirectives || []).filter((i) => i.enabled && i.name.trim()).length} active`, () => appendItem('cspDirectives', createCspDirective()), (xs) => sortBy(xs, (i) => i.name));
-
-    if (group.requestHeaders.some((i) => isNamedHeader(i, 'Cookie')) || group.responseHeaders.some((i) => isNamedHeader(i, 'Set-Cookie'))) list.push({
-      title: 'Cookie headers', kind: 'cookie-shortcuts', badge: 'shortcut',
-      enabled: group.requestHeaders.some((i) => i.enabled && isNamedHeader(i, 'Cookie')) || group.responseHeaders.some((i) => i.enabled && isNamedHeader(i, 'Set-Cookie')),
-      onToggle: (on) => session.updateActive((v) => ({ ...v, requestHeaders: v.requestHeaders.map((i) => (isNamedHeader(i, 'Cookie') ? { ...i, enabled: on } : i)), responseHeaders: v.responseHeaders.map((i) => (isNamedHeader(i, 'Set-Cookie') ? { ...i, enabled: on } : i)) })),
-      onAdd: () => session.updateActive((v) => ({ ...v, requestHeaders: upsertNamedHeader(v.requestHeaders, 'Cookie', { enabled: true }) })),
-      onClear: () => clearSection('Cookie headers', (v) => ({ ...v, requestHeaders: v.requestHeaders.filter((i) => !isNamedHeader(i, 'Cookie')), responseHeaders: v.responseHeaders.filter((i) => !isNamedHeader(i, 'Set-Cookie')) })),
-    });
-
-    listSec('filters', 'URL filters', 'filters', group.filters.some((i) => i.enabled) ? 'limited' : 'all requests', () => void addUrlFilter(), (xs) => sortBy(xs, (i) => i.pattern));
-    listSec('domainFilters', 'Domain filters', 'domains', `${(group.domainFilters || []).filter((i) => i.enabled && i.domain.trim()).length} active`, () => addDomain('request'), (xs) => sortBy(xs, (i) => i.domain));
-    listSec('browserFilters', 'Browser scopes', 'scopes', `${(group.browserFilters || []).filter((i) => i.enabled).length} active`, () => void addScope('tab'), (xs) => sortBy(xs, (i) => i.label));
-
-    if (group.requestMethods?.length) list.push({
-      title: 'Request methods', kind: 'methods', enabled: true, badge: `${group.requestMethods.length} active`,
-      onToggle: (on) => session.updateActive((v) => ({ ...v, requestMethods: on ? ['get'] : [] })),
-      onAdd: addMethods,
-      onSort: () => session.updateActive((v) => ({ ...v, requestMethods: REQUEST_METHODS.filter((m) => v.requestMethods?.includes(m)) })),
-      onClear: () => clearSection('Request methods', (v) => ({ ...v, requestMethods: [] })),
-    });
-
-    if (group.autoOffAt) {
-      const scheduled = group.autoOffAt > session.clockNow;
-      list.push({
-        title: 'Auto off', kind: 'auto-off', enabled: scheduled, badge: scheduled ? 'scheduled' : 'expired',
-        onToggle: (on) => session.updateActive((v) => setProfileTimer(v, on ? Date.now() + 30 * 60_000 : undefined)),
-        onAdd: addAutoOff,
-        onClear: () => clearSection('Auto off timer', (v) => setProfileTimer(v, undefined)),
-      });
-    }
-
-    listSec('redirects', 'URL redirects', 'redirects', group.filters.some((i) => i.enabled && i.pattern.trim()) || group.redirects.some((i) => i.sourcePattern?.trim()) ? `${countEnabledRedirectEntries(group.redirects)} active` : 'needs filter', () => appendItem('redirects', createRedirect()), (xs) => sortBy(xs, (i) => i.targetUrl));
-
-    if (isResourceFilterVisible(group.resourceTypes)) list.push({
-      title: 'Resource types', kind: 'resources', enabled: group.resourceTypes.length > 0,
-      badge: group.resourceTypes.length === RESOURCE_TYPES.length ? 'all' : `${group.resourceTypes.length} active`,
-      issues: issues.has(group.id) ? 1 : 0,
-      onToggle: (on) => session.updateActive((v) => ({ ...v, resourceTypes: on ? [...DEFAULT_RESOURCE_TYPES] : [] })),
-      onAdd: addResources,
-      onSort: () => session.updateActive((v) => ({ ...v, resourceTypes: sortResourceTypes(v.resourceTypes) })),
-      onClear: () => clearSection('Resource types', (v) => ({ ...v, resourceTypes: [...DEFAULT_RESOURCE_TYPES] })),
-    });
-
-    return list;
-  });
 </script>
 
-<div class:options-surface={surface === 'options'} class:popup-surface={surface === 'popup'} class="app-shell">
-  <h1 class="sr-only">GHC — Global Header Control</h1>
-  {#if session.loadError}
-    <div class="absolute inset-0 z-10 flex items-center justify-center bg-background p-4">
-      <Alert class="max-w-lg" title="Could not load profiles" description={session.loadError}>
-        {#snippet action()}
-          <Button class="col-start-2 w-fit" kind="secondary" size="sm" onclick={() => void session.initialize()}>Retry</Button>
-        {/snippet}
-      </Alert>
+<svelte:window onkeydown={shortcut} onpointerdown={() => (document.documentElement.dataset.inputMode = 'pointer')} onpagehide={session.flush}/>
+<svelte:document onvisibilitychange={() => document.hidden && session.flush()}/>
+{#snippet tool(icon: string, label: string, click: (e: MouseEvent) => void, id?: string, disabled = false)}<button class="size-8" aria-label={label} title={label} data-testid={id} {disabled} onclick={click}><i class={icon} aria-hidden="true"></i></button>{/snippet}
+{#snippet actionsBar(full: boolean)}<button class="primary" data-testid={full ? undefined : 'open-action-picker'} onclick={() => (session.actionPickerMode = 'mods')}><i class="icon-[lucide--list-plus]" aria-hidden="true"></i>{full ? 'Add modification' : 'Mod'}</button><button class="secondary" onclick={() => (session.actionPickerMode = 'filters')}><i class="icon-[lucide--funnel]" aria-hidden="true"></i>{full ? 'Add filter' : 'Filter'}</button>{/snippet}
+{#snippet mi(icon: string, label: string, click: () => void, cls?: string, id?: string, disabled = false)}<button role="menuitem" class={cls} data-testid={id} {disabled} onclick={click}><i class={icon} aria-hidden="true"></i>{label}</button>{/snippet}
+
+<h1 class="sr-only">GHC — Global Header Control</h1>
+<div class="app-frame flex w-full overflow-hidden bg-popover max-[480px]:flex-col" inert={!session.loaded && !session.loadError}>
+  <nav aria-label="Profiles" class="flex w-[58px] shrink-0 flex-col border-r border-border min-[900px]:w-56 max-[480px]:w-full max-[480px]:flex-row max-[480px]:items-center max-[480px]:border-r-0 max-[480px]:border-b">
+    <div class="flex min-h-12 items-center justify-center gap-2 p-2 min-[900px]:justify-start min-[900px]:px-4"><img src="./icon.svg" alt="" width="32" height="32" draggable="false" onpointerup={pulse} class={['size-8 shrink-0 [[data-theme=light]_&]:brightness-75', surface === 'options' && 'cursor-pointer motion-safe:transition-transform motion-safe:hover:scale-110 motion-safe:active:scale-90']} /><strong class="hidden tracking-wide min-[900px]:inline">GHC</strong></div>
+    <div class="flex items-center justify-center gap-1.5 min-[481px]:border-b min-[481px]:border-border min-[481px]:pb-2.5 min-[481px]:max-[900px]:flex-col [&_button]:rounded-md [&_button]:border [&_button]:border-input [&_button]:bg-background min-[900px]:px-3 min-[900px]:[&_button]:flex-1">
+      {@render tool(anyEnabled ? 'icon-[lucide--pause]' : 'icon-[lucide--play]', anyEnabled ? 'Pause all profiles' : 'Resume all profiles', () => { const n = !anyEnabled; session.commit(s => edit.setAllGroupsEnabled(s, n)); session.showUndoNotice(n ? 'Resumed all profiles' : 'Paused all profiles'); }, 'toggle-all-profiles')}
+      {@render tool('icon-[lucide--plus]', 'Add profile', () => append(edit.createGroup(profiles.length + 1)), 'add-profile')}
     </div>
-  {/if}
-  <div class="app-frame" aria-hidden={session.actionPickerMode || session.transferMode !== 'idle' ? 'true' : undefined} inert={!session.loaded || session.actionPickerMode || session.transferMode !== 'idle' ? true : undefined}>
-    <nav class="profile-rail" aria-label="Profiles">
-      <div class="brand-mark"><PixelBrandMark interactive={surface === 'options'} /><span class="brand-title">GHC</span></div>
-      <div class="rail-controls">
-        <Button kind="ghost" icon class={anyProfileEnabled ? 'rail-control-btn' : 'rail-control-btn is-paused'} ariaLabel={anyProfileEnabled ? 'Pause all profiles' : 'Resume all profiles'} dataTestid="toggle-all-profiles" onclick={toggleAllProfiles}>
-          {#if anyProfileEnabled}<PauseIcon size={15} />{:else}<PlayIcon size={15} />{/if}
-        </Button>
-        <Button kind="ghost" icon class="rail-control-btn" ariaLabel="Add profile" dataTestid="add-profile" onclick={() => appendProfile(createGroup(session.state.groups.length + 1))}>
-          <PlusIcon size={16} />
-        </Button>
-      </div>
-
-      <div class="profile-list" role="list">
-        {#each session.state.groups as item, index (item.id)}
-          {@const ruleCount = countEnabledGroupRules(item, session.clockNow)}
-          {@const enabled = isProfileEnabled(item, session.clockNow)}
-          {@const groupIssues = issueList.filter((e) => e.groupId === item.id).length}
-          <div class="profile-card" class:active={item.id === session.state.activeGroupId} class:has-issues={groupIssues > 0} data-enabled={enabled} role="listitem" ondragover={(e) => e.preventDefault()} ondrop={(e) => session.moveGroup(e.dataTransfer?.getData('text/plain') || '', item.id)}>
-            <ContextMenu.Root>
-              <ContextMenu.Trigger>
-                {#snippet child({ props })}
-                  <Button
-                    {...props}
-                    variant="ghost"
-                    class="profile-select"
-                    draggable="true"
-                    aria-current={item.id === session.state.activeGroupId ? 'true' : undefined}
-                    aria-label={`${item.name}, ${enabled ? pluralize(ruleCount, 'active rule') : 'paused'}, profile ${index + 1} of ${session.state.groups.length}`}
-                    title={`${item.name} · ${enabled ? pluralize(ruleCount, 'active rule') : 'Paused'}`}
-                    aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
-                    ondragstart={(e) => e.dataTransfer?.setData('text/plain', item.id)}
-                    onkeydown={(e) => onProfileKeydown(e, item, index, props.onkeydown)}
-                    onclick={() => item.id !== session.state.activeGroupId && void changeProfile(() => session.selectGroup(item.id))}
-                  >
-                    <span class="profile-badge-wrap">
-                      <span>{index + 1}</span>
-                      <span class="profile-status-dot" class:is-enabled={enabled} class:is-error={groupIssues > 0} aria-hidden="true"></span>
-                    </span>
-                    <span class="profile-copy">
-                      <strong>{item.name}</strong>
-                      <span class="profile-meta">{groupIssues > 0 ? pluralize(groupIssues, 'issue') : !enabled ? 'Paused' : pluralize(ruleCount, 'rule')}</span>
-                    </span>
-                  </Button>
-                {/snippet}
-              </ContextMenu.Trigger>
-              <ContextMenu.Portal>
-                <ContextMenu.Content data-slot="context-menu-content" class={`${MENU_CONTENT} profile-menu`} aria-label={`${item.name} quick actions`}>
-                  <ContextMenu.Group>
-                    <ContextMenu.Item class={MENU_ITEM} onSelect={() => void changeProfile(() => session.commit((s) => enableOnlyGroup(s, item.id)))}><CrosshairIcon size={14} /> Enable only this profile</ContextMenu.Item>
-                    <ContextMenu.Item class={MENU_ITEM} onSelect={() => session.updateGroup(item.id, (v) => setProfileEnabled(v, !enabled))}>
-                      {#if enabled}<PowerOffIcon size={14} /> Disable profile{:else}<PowerIcon size={14} /> Enable profile{/if}
-                    </ContextMenu.Item>
-                    <ContextMenu.Item class={MENU_ITEM} onSelect={() => appendProfile(duplicateGroup(item))}><CopyIcon size={14} /> Duplicate profile</ContextMenu.Item>
-                    <ContextMenu.Item class={MENU_ITEM} data-variant="destructive" disabled={session.state.groups.length === 1} onSelect={() => deleteProfile(item.id)}><Trash2Icon size={14} /> Delete profile</ContextMenu.Item>
-                  </ContextMenu.Group>
-                </ContextMenu.Content>
-              </ContextMenu.Portal>
-            </ContextMenu.Root>
-          </div>
+    <ol class="flex min-h-0 min-w-0 flex-1 flex-col gap-1.5 overflow-auto p-2 min-[900px]:p-3 max-[480px]:flex-row">
+      {#each profiles as profile, i (profile.id)}
+        {const active = $derived(isProfileEnabled(profile, session.clockNow))}
+        {const number = $derived(countEnabledGroupRules(profile, session.clockNow))}
+        {const errors = $derived(session.issues.totals.get(profile.id) ?? 0)}
+        {const label = $derived(`${profile.name}, ${active ? edit.pluralize(number, 'active rule') : 'paused'}`)}
+        <li class="min-w-[38px]" ondragover={e => e.preventDefault()} ondrop={e => session.moveGroup(e.dataTransfer?.getData('text/plain') ?? '', profile.id)}><button class={['min-h-9 w-full border text-left hover:border-muted-foreground min-[900px]:justify-start min-[900px]:p-2', profile.id === group.id ? 'border-primary/70 bg-primary/10' : errors ? 'border-destructive' : 'border-border bg-background', !active && 'text-muted-foreground']} aria-label={`${label}, profile ${i + 1} of ${profiles.length}`} title={label} aria-current={profile.id === group.id} draggable="true" ondragstart={e => e.dataTransfer?.setData('text/plain', profile.id)} aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown" onclick={() => session.selectGroup(profile.id)} onkeydown={e => profileKey(e, profile, i)} oncontextmenu={e => open(e, profile.id)} aria-haspopup="menu"><span class="relative grid size-[26px] shrink-0 place-items-center rounded text-[13px] font-semibold min-[900px]:bg-muted/70">{i + 1}<span class={['absolute top-0.5 right-px size-1.5 rounded-full', errors ? 'bg-destructive' : active ? 'bg-success' : 'bg-muted-foreground/50']}></span></span><span class="hidden min-w-0 flex-col leading-tight min-[900px]:flex"><strong class="truncate text-[13px]">{profile.name}</strong><small class={errors ? 'text-destructive' : 'text-muted-foreground'}>{errors ? edit.pluralize(errors, 'issue') : active ? edit.pluralize(number, 'rule') : 'Paused'}</small></span></button></li>
+      {/each}
+    </ol>
+  </nav>
+  <main class="workspace @container flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
+    <header class="flex min-h-[54px] shrink-0 items-center gap-2 border-b border-border bg-popover px-[14px] py-[10px] @max-[431px]:flex-wrap">
+      <input class="h-[34px] flex-1 border-transparent bg-transparent text-[16px] font-semibold hover:border-border focus:bg-background" aria-label="Profile name" value={group.name} oninput={e => session.updateActive(g => ({ ...g, name: e.currentTarget.value }), 'name:' + group.id)} />
+      {#if session.issueList.length}<button class="h-[26px] rounded-full border border-destructive/45 bg-destructive/10 px-2.5 text-[11px] text-destructive @max-[431px]:order-last @max-[431px]:basis-full" title="Jump to first validation issue" data-testid="validation-issue-pill" onclick={() => { const f = session.issueList[0]; session.selectGroup(f.groupId); void focus(f.itemId); }}><i class="icon-[lucide--circle-alert]" aria-hidden="true"></i> Not applied · {edit.pluralize(session.issueList.length, 'issue')}</button>
+      {:else if status[session.saveState]}<span class="text-[11px] text-secondary-foreground" role="status">{status[session.saveState]}</span>{/if}
+      <button role="switch" aria-checked={enabled} aria-label="Enable profile" title={enabled ? 'Pause this profile' : 'Enable this profile'} class="h-5 w-[34px] justify-start rounded-full border border-input bg-muted p-px aria-checked:justify-end aria-checked:border-primary aria-checked:bg-primary" onclick={() => session.updateActive(g => edit.setProfileEnabled(g, !enabled))}><span class={['size-4 rounded-full', enabled ? 'bg-primary-foreground' : 'bg-secondary-foreground']}></span></button>
+      {@render tool('icon-[lucide--undo-2]', 'Undo', session.undo, undefined, !session.history.past.length)}{@render tool('icon-[lucide--redo-2]', 'Redo', session.redo, undefined, !session.history.future.length)}
+      {#if surface === 'popup' && typeof chrome !== 'undefined' && chrome.runtime?.openOptionsPage}{@render tool('icon-[lucide--maximize-2]', 'Open full editor', () => void chrome.runtime.openOptionsPage(), 'open-options-page')}{/if}
+      <button class="size-8" aria-label="Profile and workspace actions" title="Profile and workspace actions" data-testid="workspace-menu" aria-controls="actions" aria-haspopup="menu" onclick={e => open(e)} onkeydown={e => open(e)}><i class="icon-[lucide--ellipsis]" aria-hidden="true"></i></button>
+    </header>
+    {#if problem}<div role="alert" class="mx-3 mt-2 flex items-center gap-2 rounded-lg border border-destructive/30 bg-destructive/10 p-2 text-sm text-destructive"><i class="icon-[lucide--circle-alert]" aria-hidden="true"></i><span class="min-w-0 flex-1 wrap-anywhere">{problem}</span>{#if session.actionError && !session.loadError}<button onclick={() => (session.actionError = '')}>Dismiss</button>{:else}<button onclick={() => (session.loadError ? session.initialize(surface === 'popup') : session.retry())}><i class="icon-[lucide--refresh-cw]" aria-hidden="true"></i> Retry</button>{/if}</div>{/if}
+    {#if session.undoNotice}<div role="status" data-testid="undo-banner" class="mx-3 mt-2 flex items-center gap-2 rounded-md border border-input bg-card p-2 text-[12px]"><span class="mr-auto">{session.undoNotice.message}</span>{#if session.undoNotice.canUndo && session.history.past.length}<button class="secondary" onclick={session.undo}>Undo</button>{/if}{@render tool('icon-[lucide--x]', 'Dismiss notice', () => (session.undoNotice = null))}</div>{/if}
+    {#if session.loaded}
+      <div class="min-h-0 flex-1 overflow-y-auto px-[14px] pt-3 pb-4" bind:this={workspace}><div class="flex max-w-[960px] flex-col gap-3">
+        {#each sections as kind (kind)}<RuleTables {kind} {session} {add} menu={open}/>{:else}
+          <div class="mx-auto my-5 flex max-w-[380px] flex-col items-center gap-3 rounded-xl border border-dashed border-input p-5 text-center"><i class="icon-[lucide--braces] text-[22px]" aria-hidden="true"></i><strong>No rules in this profile</strong><p class="text-sm text-muted-foreground">Add a modification, then narrow it with filters.</p><div class="flex gap-2">{@render actionsBar(true)}</div><small class="text-muted-foreground">Changes save automatically</small></div>
         {/each}
-      </div>
-    </nav>
-
-    <main class="workspace">
-      <header class="flex min-h-[54px] flex-none items-center gap-2 border-b border-border bg-popover px-[14px] py-[10px]">
-        <div class="profile-title min-w-0 flex-1">
-          <Input aria-label="Profile name" value={group?.name || ''} oninput={(e) => session.updateActive((v) => ({ ...v, name: e.currentTarget.value }), { coalesceKey: `profile-name:${group?.id || ''}` })} />
-        </div>
-
-        {#if issueList.length}
-          <button type="button" class="issue-pill" data-testid="validation-issue-pill" title="Jump to first validation issue" onclick={() => void jumpToFirstIssue()}>
-            <CircleAlertIcon size={13} /><span>Not applied · {pluralize(issueList.length, 'issue')}</span>
-          </button>
-        {:else if saveStatusLabel}
-          <span class="flex-none text-[11px] font-medium whitespace-nowrap text-secondary-foreground" role="status" aria-live="polite">{saveStatusLabel}</span>
-        {/if}
-
-        <Switch ariaLabel="Enable profile" title={activeProfileEnabled ? 'Pause this profile' : 'Enable this profile'} checked={activeProfileEnabled} onchange={(enabled) => session.updateActive((v) => setProfileEnabled(v, enabled))} />
-
-        <div class="inline-flex flex-none items-center gap-[2px]">
-          <Button kind="ghost" icon ariaLabel="Undo" title="Undo" disabled={!session.history.past.length} onclick={() => session.undo()}><Undo2Icon size={15} /></Button>
-          <Button kind="ghost" icon ariaLabel="Redo" title="Redo" disabled={!session.history.future.length} onclick={() => session.redo()}><Redo2Icon size={15} /></Button>
-        </div>
-
-        {#if canOpenOptionsPage}
-          <Button kind="ghost" icon ariaLabel="Open full editor" title="Open full editor in a tab" dataTestid="open-options-page" onclick={() => void chrome.runtime?.openOptionsPage?.()}><Maximize2Icon size={15} /></Button>
-        {/if}
-
-        <DropdownMenu.Root bind:open={moreOpen}>
-          <DropdownMenu.Trigger bind:ref={workspaceMenuTrigger}>
-            {#snippet child({ props })}
-              <Button {...props} kind="ghost" icon ariaLabel="Profile and workspace actions" title="Profile and workspace actions" dataTestid="workspace-menu"><EllipsisIcon size={16} /></Button>
-            {/snippet}
-          </DropdownMenu.Trigger>
-          <DropdownMenu.Portal>
-            <DropdownMenu.Content data-slot="dropdown-menu-content" sideOffset={4} class={`${MENU_CONTENT} profile-menu max-h-(--bits-dropdown-menu-content-available-height)`} align="end" onCloseAutoFocus={(e) => session.transferMode !== 'idle' && e.preventDefault()}>
-              <DropdownMenu.Group>
-                <DropdownMenu.Item class={MENU_ITEM} onSelect={() => appendProfile(duplicateGroup(group))}><CopyIcon size={14} /> Duplicate profile</DropdownMenu.Item>
-                <DropdownMenu.Item class={MENU_ITEM} data-variant="destructive" disabled={session.state.groups.length === 1} onSelect={() => deleteProfile()}><Trash2Icon size={14} /> Delete profile</DropdownMenu.Item>
-              </DropdownMenu.Group>
-              <DropdownMenu.Separator class={MENU_SEP} />
-              <DropdownMenu.Group>
-                <DropdownMenu.Item class={MENU_ITEM} data-testid="local-import" onSelect={() => session.openImport()}><UploadIcon size={14} /> Import profiles</DropdownMenu.Item>
-                <DropdownMenu.Item class={MENU_ITEM} data-testid="local-export" onSelect={() => session.openExport()}><DownloadIcon size={14} /> Export profiles</DropdownMenu.Item>
-                <DropdownMenu.Item class={MENU_ITEM} data-testid="inspect-compiled-rules" onSelect={() => session.inspectRules()}><CodeIcon size={14} /> Inspect compiled rules</DropdownMenu.Item>
-              </DropdownMenu.Group>
-              <DropdownMenu.Separator class={MENU_SEP} />
-              <DropdownMenu.Group>
-                <DropdownMenu.GroupHeading class={MENU_HEADING}>Sync</DropdownMenu.GroupHeading>
-                <DropdownMenu.CheckboxItem class={MENU_CHECK_ITEM} checked={session.state.syncEnabled === true} onCheckedChange={(syncEnabled) => session.commit((s) => ({ ...s, syncEnabled: Boolean(syncEnabled) }))}>
-                  {#snippet children({ checked })}<span class={MENU_INDICATOR}>{#if checked}<CheckIcon />{/if}</span><CloudIcon size={14} /> Browser sync{/snippet}
-                </DropdownMenu.CheckboxItem>
-              </DropdownMenu.Group>
-              <DropdownMenu.Separator class={MENU_SEP} />
-              <DropdownMenu.Group>
-                <DropdownMenu.GroupHeading class={MENU_HEADING}>Theme</DropdownMenu.GroupHeading>
-                <DropdownMenu.RadioGroup value={themePreference} onValueChange={(v) => void setThemePreference(v as ThemePreference)}>
-                  {#each [['light', 'Light', SunIcon], ['dark', 'Dark', MoonIcon], ['system', 'System', MonitorIcon]] as const as [val, label, Icon]}
-                    <DropdownMenu.RadioItem value={val} class={MENU_CHECK_ITEM}>
-                      {#snippet children({ checked })}<span class={MENU_INDICATOR}>{#if checked}<CheckIcon />{/if}</span><Icon size={14} /> {label}{/snippet}
-                    </DropdownMenu.RadioItem>
-                  {/each}
-                </DropdownMenu.RadioGroup>
-              </DropdownMenu.Group>
-            </DropdownMenu.Content>
-          </DropdownMenu.Portal>
-        </DropdownMenu.Root>
-      </header>
-
-      {#if session.actionError || (session.saveState === 'error' && session.saveError)}
-        <Alert class="error-banner" title={session.actionError ? 'Action failed' : 'Save failed'} description={session.actionError || session.saveError}>
-          {#snippet action()}
-            {#if session.actionError}
-              <Button kind="ghost" size="sm" onclick={() => (session.actionError = '')}>Dismiss</Button>
-            {:else}
-              <Button kind="dangerGhost" size="sm" onclick={() => session.retry()}><RefreshCwIcon size={14} /> Retry</Button>
-            {/if}
-          {/snippet}
-        </Alert>
-      {/if}
-
-      {#if session.undoNotice}
-        <div class="undo-banner" role="status" aria-live="polite" data-testid="undo-banner">
-          <span>{session.undoNotice.message}</span>
-          <div class="inline-flex flex-none items-center gap-1">
-            {#if session.undoNotice.canUndo && session.history.past.length}
-              <Button kind="secondary" size="sm" onclick={() => session.undo()}><Undo2Icon size={13} /> Undo</Button>
-            {/if}
-            <Button kind="ghost" icon ariaLabel="Dismiss notice" onclick={() => session.dismissUndoNotice()}><XIcon size={14} /></Button>
-          </div>
-        </div>
-      {/if}
-
-      {#if !session.loaded}
-        <div class="flex flex-1 flex-col gap-[10px] p-[14px]" aria-busy="true">
-          {#each [0, 1, 2] as idx (idx)}
-            <div data-slot="skeleton" class="h-14 flex-none rounded-(--radius-control) bg-muted animate-pulse"></div>
-          {/each}
-        </div>
-      {:else if group}
-        <div class="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-[14px] pt-3 pb-4" bind:this={workspaceScroll}>
-          {#if !sections.length}
-            <div data-slot="empty" class="mx-auto my-6 flex w-full max-w-[380px] min-w-0 flex-1 flex-col items-center justify-center gap-4 rounded-(--radius-panel) border border-dashed border-input bg-[hsl(var(--surface-shell)/0.55)] px-4 py-5 text-center text-balance">
-              <div data-slot="empty-header" class="flex max-w-sm flex-col items-center gap-2">
-                <div data-slot="empty-icon" class="mb-2 flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted text-foreground"><BracesIcon size={22} /></div>
-                <div data-slot="empty-title" class="text-sm font-medium tracking-tight">No rules in this profile</div>
-                <div data-slot="empty-description" class="text-sm/relaxed text-muted-foreground">Add a modification, then narrow it with filters when you need precise control.</div>
-              </div>
-              <div data-slot="empty-content" class="flex w-full max-w-sm min-w-0 flex-col items-center gap-2.5 text-sm text-balance">
-                <div class="flex flex-wrap justify-center gap-2">
-                  <Button kind="primary" onclick={() => openPicker('mods')}><ListPlusIcon size={15} /> Add modification</Button>
-                  <Button kind="secondary" onclick={() => openPicker('filters')}><FunnelIcon size={15} /> Add filter</Button>
-                </div>
-                <small class="text-[12px] text-muted-foreground">Changes save automatically</small>
-              </div>
-            </div>
-          {/if}
-
-          <div class="flex max-w-[960px] flex-col gap-3">
-            {#each sections as sec (sec.title)}
-              {@const slug = sec.title.toLowerCase().replaceAll(' ', '-')}
-              <section class="overflow-hidden rounded-lg border border-border bg-popover">
-                <div class="section-toolbar flex min-h-[42px] items-center gap-2 border-b border-border bg-card px-[10px] py-[6px]">
-                  <Checkbox ariaLabel={`Enable ${sec.title}`} checked={sec.enabled} onchange={sec.onToggle} />
-                  <h2 class="m-0 min-w-0 flex-1 text-[13px] leading-[1.3] font-semibold text-foreground">{sec.title}</h2>
-                  <Badge tone={sec.issues ? 'danger' : 'neutral'}>{sec.issues ? pluralize(sec.issues, 'issue') : sec.badge}</Badge>
-                  <Button kind="toolbar" icon ariaLabel={`Add ${sec.title}`} dataTestid={`add-${slug}`} onclick={sec.onAdd}><PlusIcon size={15} /></Button>
-                  <DropdownMenu.Root>
-                    <DropdownMenu.Trigger>
-                      {#snippet child({ props })}
-                        <Button {...props} kind="ghost" icon ariaLabel={`${sec.title} options`} dataTestid={`section-menu-${slug}`}><EllipsisIcon size={15} /></Button>
-                      {/snippet}
-                    </DropdownMenu.Trigger>
-                    <DropdownMenu.Portal>
-                      <DropdownMenu.Content data-slot="dropdown-menu-content" sideOffset={4} align="end" class={`${MENU_CONTENT} profile-menu`}>
-                        <DropdownMenu.Group>
-                          {#if sec.onSort}
-                            <DropdownMenu.Item class={MENU_ITEM} onSelect={sec.onSort}><ArrowDownAZIcon size={14} /> Sort {sec.title.toLowerCase()}</DropdownMenu.Item>
-                            <DropdownMenu.Separator class={MENU_SEP} />
-                          {/if}
-                          <DropdownMenu.Item class={MENU_ITEM} data-variant="destructive" data-testid={`clear-${slug}`} onSelect={sec.onClear}><Trash2Icon size={14} /> Clear section</DropdownMenu.Item>
-                        </DropdownMenu.Group>
-                      </DropdownMenu.Content>
-                    </DropdownMenu.Portal>
-                  </DropdownMenu.Root>
-                </div>
-                <RuleTables kind={sec.kind} headerTarget={sec.headerTarget} {group} {issues} now={session.clockNow} onchange={update} onCurrentHost={sec.kind === 'filters' ? updateCurrentHost : undefined} onerror={sec.kind === 'filters' ? (m) => (session.actionError = m) : undefined} />
-              </section>
-            {/each}
-          </div>
-        </div>
-
-        <footer class="flex-none border-t border-border bg-popover px-[14px] py-[9px]">
-          <div class="quick-actions flex items-center gap-[6px]">
-            <Button kind="primary" dataTestid="open-action-picker" onclick={() => openPicker('mods')}><ListPlusIcon size={15} /><span>Mod</span></Button>
-            <Button kind="secondary" onclick={() => openPicker('filters')}><FunnelIcon size={15} /><span>Filter</span></Button>
-            {#if tabMatch}
-              <span class="tab-match-indicator ms-auto flex min-w-0 items-center gap-[6px] text-[11px] whitespace-nowrap text-secondary-foreground" class:is-matched={tabMatch.kind === 'matched'} role="status" aria-atomic="true" title={describeTabMatch(tabMatch)}>
-                <span class="tab-match-label flex-none font-medium">{tabMatch.kind === 'matched' ? pluralize(tabMatch.profileNames.length, 'matching profile') : TAB_MATCH_LABELS[tabMatch.kind]}</span>
-                {#if 'hostname' in tabMatch}<span aria-hidden="true">·</span><span class="min-w-0 truncate">{tabMatch.hostname}</span>{/if}
-              </span>
-            {/if}
-          </div>
-        </footer>
-      {/if}
-    </main>
-  </div>
-
-  {#if session.actionPickerMode}
-    <ActionPicker mode={session.actionPickerMode} onmode={(m) => (session.actionPickerMode = m)} onclose={() => closePicker()} {mods} {filters} />
-  {/if}
-  {#if session.transferMode !== 'idle'}
-    <WorkspaceTransferDialog {session} onCloseAutoFocus={(e) => { e.preventDefault(); workspaceMenuTrigger?.focus(); }} />
-  {/if}
+      </div></div>
+      <footer class="flex shrink-0 items-center gap-1.5 border-t border-border bg-popover px-[14px] py-[9px]">
+        {@render actionsBar(false)}
+        {#if match}<span class="ml-auto min-w-0 truncate text-[11px] text-secondary-foreground" role="status" title={match.kind === 'matched' ? match.profileNames.join(', ') : match.kind === 'unavailable' ? 'Open an HTTP or HTTPS page to check profile matches.' : undefined}><span class={match.kind === 'matched' ? 'text-success' : ''}>{match.kind === 'matched' ? edit.pluralize(match.profileNames.length, 'matching profile') : tabLabel[match.kind]}</span>{#if 'hostname' in match} · {match.hostname}{/if}</span>{/if}
+      </footer>
+    {:else if !session.loadError}<div class="m-4 h-14 rounded-md bg-muted motion-safe:animate-pulse" aria-busy="true"></div>{/if}
+  </main>
 </div>
+
+<Menu bind:this={menu} label={target === null ? 'Profile and workspace actions' : typeof target === 'string' ? 'Profile quick actions' : target.title + ' options'}>
+  {#if target && typeof target === 'object'}
+    {#if target.sort}{@render mi('icon-[lucide--arrow-down-a-z]', 'Sort ' + target.title.toLowerCase(), target.sort)}<hr/>{/if}
+    {@render mi('icon-[lucide--trash-2]', 'Clear section', target.clear, 'text-destructive', 'clear-' + target.slug)}
+  {:else}
+    {const item = $derived(target === null ? group : profiles.find(g => g.id === target))}
+    {#if item}
+      {#if target !== null}
+        {const on = $derived(isProfileEnabled(item, session.clockNow))}
+        {@render mi('icon-[lucide--crosshair]', 'Enable only this profile', () => session.commit(s => edit.enableOnlyGroup(s, item.id)))}
+        {@render mi(on ? 'icon-[lucide--power-off]' : 'icon-[lucide--power]', (on ? 'Disable' : 'Enable') + ' profile', () => session.updateGroup(item.id, g => edit.setProfileEnabled(g, !on)))}
+      {/if}
+      {@render mi('icon-[lucide--copy]', 'Duplicate profile', () => append(edit.duplicateGroup(item)))}
+      {@render mi('icon-[lucide--trash-2]', 'Delete profile', () => { if (profiles.length > 1) { session.commit(s => edit.removeGroup(s, item.id)); session.showUndoNotice('Deleted ' + item.name); } }, 'text-destructive', undefined, profiles.length === 1)}
+    {/if}
+    {#if target === null}
+      <hr/>{@render mi('icon-[lucide--upload]', 'Import profiles', () => session.openImport(), undefined, 'local-import')}{@render mi('icon-[lucide--download]', 'Export profiles', () => session.openExport(), undefined, 'local-export')}{@render mi('icon-[lucide--code]', 'Inspect compiled rules', () => session.inspectRules(), undefined, 'inspect-compiled-rules')}<hr/>
+      <button role="menuitemcheckbox" aria-checked={!!session.state.syncEnabled} onclick={() => session.commit(s => ({ ...s, syncEnabled: !s.syncEnabled }))}><i class="icon-[lucide--cloud]" aria-hidden="true"></i> Browser sync {#if session.state.syncEnabled}<i class="icon-[lucide--check] ml-auto" aria-hidden="true"></i>{/if}</button><hr/>
+      <div role="group" aria-label="Theme"><p class="px-2 py-1 font-semibold">Theme</p>{#each [['light', 'Light', 'icon-[lucide--sun]'], ['dark', 'Dark', 'icon-[lucide--moon]'], ['system', 'System', 'icon-[lucide--monitor]']] as const as [value, label, icon]}<button role="menuitemradio" aria-checked={preference === value} onclick={() => setTheme(value)}><i class={icon} aria-hidden="true"></i> {label} {#if preference === value}<i class="icon-[lucide--check] ml-auto" aria-hidden="true"></i>{/if}</button>{/each}</div>
+    {/if}
+  {/if}
+</Menu>
+{#if session.actionPickerMode || session.transferMode !== 'idle'}<ToolsDialog {session} {actions}/>{/if}

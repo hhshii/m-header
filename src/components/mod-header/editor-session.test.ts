@@ -14,6 +14,29 @@ afterEach(() => {
 });
 
 describe('EditorSession', () => {
+  it('applies local toggles immediately and coalesces edits and cloud writes', async () => {
+    const { storage } = stubChromeStorage();
+    const sendMessage = vi.fn().mockResolvedValue({ ok: true, ruleCount: 0 });
+    vi.stubGlobal('chrome', { storage, runtime: { sendMessage } });
+    const editor = new EditorSession();
+    await editor.initialize();
+    editor.updateActive((g) => ({ ...g, enabled: false }));
+    expect(sendMessage).toHaveBeenCalledOnce();
+    editor.updateActive((g) => ({ ...g, name: 'A' }), 'name');
+    editor.updateActive((g) => ({ ...g, name: 'AB' }), 'name');
+    await vi.advanceTimersByTimeAsync(449);
+    expect(sendMessage).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(sendMessage).toHaveBeenCalledTimes(2);
+    expect(sendMessage.mock.calls[1][0].state.groups[0].name).toBe('AB');
+    editor.commit((state) => ({ ...state, syncEnabled: true }));
+    editor.updateActive((g) => ({ ...g, enabled: true }));
+    expect(sendMessage).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(450);
+    expect(sendMessage).toHaveBeenCalledTimes(3);
+    editor.destroy();
+  });
+
   it('follows the worker commit order when another editor saves during a local save', async () => {
     const { storage, emitChange } = stubChromeStorage();
     const gate = deferred<{ ok: boolean; ruleCount: number }>();
@@ -163,6 +186,31 @@ describe('EditorSession', () => {
     await vi.advanceTimersByTimeAsync(200);
     expect(editor.clockNow).toBeGreaterThanOrEqual(expiry);
     expect(editor.transferText).toBe('[]');
+    editor.destroy();
+  });
+
+  it('coalesces draft writes while typing and cancels pending drafts on immediate flush', async () => {
+    const { storage, local, localStore } = stubChromeStorage();
+    const sendMessage = vi.fn().mockResolvedValue({ ok: true, ruleCount: 1 });
+    vi.stubGlobal('chrome', { storage, runtime: { sendMessage } });
+    const editor = new EditorSession();
+    await editor.initialize();
+    local.set.mockClear();
+    for (let i = 1; i <= 5; i++) {
+      editor.updateActive((g) => ({ ...g, name: `Dev ${i}` }), 'name:p1');
+    }
+    expect(local.set).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(80);
+    expect(local.set).toHaveBeenCalledOnce();
+    expect(localStore.mHeaderDraft).toMatchObject({ state: editor.state });
+    expect(editor.activeGroup.name).toBe('Dev 5');
+
+    local.set.mockClear();
+    editor.updateActive((g) => ({ ...g, name: 'Dev 6' }), 'name:p1');
+    editor.flush();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(local.set).not.toHaveBeenCalled();
+    expect(sendMessage).toHaveBeenCalledOnce();
     editor.destroy();
   });
 });

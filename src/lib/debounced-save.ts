@@ -1,109 +1,73 @@
 import { toErrorMessage } from './utils';
 
 export type DebouncedSaveStatus = 'idle' | 'pending' | 'saving' | 'saved' | 'error';
-
-type SaveResult = { ok: boolean; error?: string };
+type Result = { ok: boolean; error?: string };
 type Options<T> = {
   delayMs: number;
-  save: (value: T) => Promise<SaveResult>;
+  save: (value: T) => Promise<Result>;
   onSchedule?: (value: T) => void | Promise<void>;
   onStatus?: (status: DebouncedSaveStatus, error?: string) => void;
 };
 
 export function createDebouncedSaver<T>({ delayMs, save, onSchedule, onStatus }: Options<T>) {
+  type Edit = { value: T };
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let pending: { value: T } | undefined;
-  let failed: { value: T } | undefined;
-  let ready = false;
-  let inFlight: Promise<void> | undefined;
-  let revision = 0;
-
-  const notify = (status: DebouncedSaveStatus, error?: string) => onStatus?.(status, error);
-  const clearTimer = () => {
-    clearTimeout(timer);
-    timer = undefined;
-  };
-
-  function schedule(value: T) {
-    clearTimer();
-    const edit = ++revision;
-    pending = { value };
-    failed = undefined;
-    ready = false;
-    notify('pending');
-    if (onSchedule) {
-      try {
-        void Promise.resolve(onSchedule(value)).catch((err) => {
-          if (edit === revision && pending)
-            notify(
-              'error',
-              `Draft could not be saved: ${toErrorMessage(err, 'Unknown save error')}`,
-            );
-        });
-      } catch (err) {
-        notify('error', `Draft could not be saved: ${toErrorMessage(err, 'Unknown save error')}`);
-      }
-    }
-    timer = setTimeout(() => {
-      timer = undefined;
-      ready = true;
-      void startReadySave();
-    }, delayMs);
-  }
+  let draftTimer: ReturnType<typeof setTimeout> | undefined;
+  let current: Edit | undefined;
+  let pending: Edit | undefined;
+  let failed: Edit | undefined;
+  let saving: Promise<void> | undefined;
 
   function cancelPending() {
-    clearTimer();
-    revision++;
-    pending = undefined;
-    failed = undefined;
-    ready = false;
+    clearTimeout(timer);
+    clearTimeout(draftTimer);
+    current = pending = failed = undefined;
   }
-
-  function startReadySave(): Promise<void> {
-    if (inFlight) return inFlight;
-    if (!pending || !ready) return Promise.resolve();
-    const edit = revision;
-    const { value } = pending;
-    pending = undefined;
-    ready = false;
-    notify('saving');
-
-    inFlight = (async () => {
-      let result: SaveResult;
-      try {
-        result = await save(value);
-      } catch (err) {
-        result = { ok: false, error: toErrorMessage(err, 'Unknown save error') };
-      }
-      if (edit !== revision) return;
-      if (result.ok) {
-        failed = undefined;
-        notify('saved');
-      } else {
-        failed = { value };
-        notify('error', result.error || 'Save failed without an error message.');
-      }
-    })().finally(() => {
-      inFlight = undefined;
-      if (ready) void startReadySave();
-    });
-    return inFlight;
-  }
-
-  async function flush() {
-    clearTimer();
-    if (pending) ready = true;
-    while (inFlight || (pending && ready)) {
-      await (inFlight ?? startReadySave());
+  async function writeDraft(edit: Edit, canApply: boolean) {
+    try {
+      await onSchedule?.(edit.value);
+    } catch (e) {
+      if (edit === current && (pending || !canApply))
+        onStatus?.('error', 'Draft could not be saved: ' + toErrorMessage(e));
     }
   }
-
-  async function retry() {
-    if (!failed || inFlight) return;
-    pending = failed;
-    ready = true;
-    await flush();
+  function schedule(value: T, canApply = true, draftDelayMs = 0) {
+    cancelPending();
+    const edit = (current = { value });
+    if (canApply) {
+      pending = edit;
+      timer = setTimeout(() => void flush(), delayMs);
+    }
+    onStatus?.('pending', undefined);
+    if (!onSchedule) return;
+    if (draftDelayMs > 0)
+      draftTimer = setTimeout(() => void writeDraft(edit, canApply), draftDelayMs);
+    else void writeDraft(edit, canApply);
   }
-
+  async function flush() {
+    clearTimeout(timer);
+    clearTimeout(draftTimer);
+    const next = pending;
+    while (saving) await saving;
+    if (!next || next !== pending) return;
+    pending = undefined;
+    saving = (async () => {
+      onStatus?.('saving', undefined);
+      const res = await save(next.value).catch((e) => ({ ok: false, error: toErrorMessage(e) }));
+      if (current !== next) return;
+      if (res.ok) onStatus?.('saved', undefined);
+      else {
+        failed = next;
+        onStatus?.('error', res.error || 'Save failed without an error message.');
+      }
+    })().finally(() => (saving = undefined));
+    await saving;
+  }
+  function retry() {
+    if (!failed || saving) return;
+    pending = failed;
+    failed = undefined;
+    return flush();
+  }
   return { schedule, cancelPending, flush, retry, dispose: flush };
 }

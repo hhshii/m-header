@@ -29,6 +29,29 @@ describe('resolveDynamicValues', () => {
 });
 
 describe('compileDynamicRules', () => {
+  it('bounds filter expansion separately for dynamic and session rules', () => {
+    const filters = Array.from({ length: 1000 }, (_, i) =>
+      flt('^https://test/' + i, { id: String(i) }),
+    );
+    const group = mkGroup({ filters, requestHeaders: [hdr('X-Dev')] });
+    const scoped = mkGroup({
+      ...group,
+      id: 'tab',
+      browserFilters: [{ id: 'scope', enabled: true, type: 'tab', scopeId: 9, label: 'Tab 9' }],
+    });
+    expect(compileDynamicRules(mkState([group, scoped]))).toHaveLength(2000);
+    expect(() => compileDynamicRules(mkState([group, { ...group, id: 'extra' }]))).toThrow(
+      '1000 regex',
+    );
+    const many = mkState({
+      filters: filters.map((filter) => ({ ...filter, matchType: 'contains' as const })),
+      redirects: Array.from({ length: 6 }, (_, i) =>
+        rdr('https://other/' + i, { id: 'redirect-' + i }),
+      ),
+    });
+    expect(() => compileDynamicRules(many)).toThrow('5000 dynamic');
+  });
+
   it('keeps native URL filters when merging them would exceed the regex quota', () => {
     const existing = Array.from({ length: 1000 }, (_, i) =>
       mkGroup({
@@ -569,5 +592,36 @@ describe('countEnabledGroupRules & countEnabledRules', () => {
         ]),
       ),
     ).toBe(2);
+  });
+
+  it('deduplicates subsumed literal URL filters while keeping equal-length peers for append rules', () => {
+    const equal = compileDynamicRules(
+      mkState({
+        requestHeaders: [hdr('Cookie', 'a=1', { operation: 'append' })],
+        filters: [
+          flt('api.example.test/001', { id: 'f1' }),
+          flt('api.example.test/002', { id: 'f2' }),
+        ],
+      }),
+    );
+    expect(equal.map((r) => r.condition.urlFilter)).toEqual([
+      'api.example.test/001',
+      'api.example.test/002',
+    ]);
+
+    const subsumed = compileDynamicRules(
+      mkState({
+        requestHeaders: [hdr('Cookie', 'a=1', { operation: 'append' })],
+        filters: [
+          flt('api.example.test/v1/users', { id: 'f1' }),
+          flt('example.test', { id: 'f2' }),
+          flt('other.example/path', { id: 'f3' }),
+        ],
+      }),
+    );
+    expect(subsumed.map((r) => r.condition.urlFilter)).toEqual([
+      'example.test',
+      'other.example/path',
+    ]);
   });
 });

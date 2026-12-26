@@ -205,6 +205,29 @@ describe('createRuleSynchronizer', () => {
     expect(ses.rules[0].condition.tabIds).toEqual([9]);
   });
 
+  it('replaces and rolls back only changed IDs, regardless of Chrome field and rule order', async () => {
+    const { sync, dyn, ses } = makeSync();
+    const first = sVal('original').groups[0];
+    const fixed = { ...first, id: 'fixed', requestHeaders: [hdr('X-Fixed')] };
+    await sync(mkState([first, fixed]));
+    const [old, stable] = dyn.rules;
+    const { condition, ...rest } = stable;
+    dyn.rules.splice(0, 2, { condition, ...rest }, old);
+    const tab = {
+      ...first,
+      id: 'tab',
+      browserFilters: [
+        { id: 'scope', enabled: true, type: 'tab' as const, scopeId: 1, label: 'Tab 1' },
+      ],
+    };
+    ses.update.mockRejectedValueOnce(new Error('Session rejected'));
+    await expect(sync(mkState([sVal('changed').groups[0], fixed, tab]))).rejects.toThrow(
+      'Session rejected',
+    );
+    expect(dyn.update.mock.calls.slice(1).map(([op]) => op.removeRuleIds)).toEqual([[1], [1]]);
+    expect(dyn.rules).toEqual([stable, old]);
+  });
+
   it('keeps applied rules and retries the badge after action API failure', async () => {
     const { sync, dyn, setBadgeText } = makeSync();
     setBadgeText.mockRejectedValueOnce(new Error('Action unavailable'));
@@ -461,6 +484,51 @@ describe('background service worker lifecycle', () => {
       expect(chrome.declarativeNetRequest.isRegexSupported).toHaveBeenCalled(),
     );
     expect(env.committedVal()).toBe('last valid');
+  });
+
+  it('keeps a local sync opt-out when a remote update arrives', async () => {
+    const env = harness({ ...sVal('local'), syncEnabled: false });
+    await import('../background');
+    const state = { ...sVal('remote'), syncEnabled: true };
+    env.emitChange({ [HEADER_STATE_STORAGE_KEY]: { newValue: { version: 2, state } } }, 'sync');
+    await env.sendMessage({ type: 'M_HEADER_REFRESH_RULES' });
+    expect(env.committedVal()).toBe('local');
+    expect(env.dyn.rules[0].action.requestHeaders?.[0].value).toBe('local');
+  });
+
+  it('mirrors a valid startup sync before a later refresh and retains it if the cloud rules break', async () => {
+    const env = harness({ ...sVal('old-local'), syncEnabled: true });
+    const state = { ...sVal('remote'), syncEnabled: true };
+    env.syncStore[HEADER_STATE_STORAGE_KEY] = { version: 2, state };
+    await import('../background');
+    const refresh = () => env.sendMessage({ type: 'M_HEADER_REFRESH_RULES' });
+    await expect(refresh()).resolves.toMatchObject({ ok: true });
+    expect(env.committedVal()).toBe('remote');
+    const bad = { ...sVal('bad'), syncEnabled: true };
+    bad.groups[0].filters = [flt('(?=bad)', { matchType: 'regex' })];
+    env.syncStore[HEADER_STATE_STORAGE_KEY] = { version: 2, state: bad };
+    env.isRegexSupported.mockResolvedValue({ isSupported: false, reason: 'syntaxError' });
+    await expect(refresh()).resolves.toMatchObject({ ok: false });
+    expect(env.committedVal()).toBe('remote');
+    expect(env.dyn.rules[0].action.requestHeaders?.[0].value).toBe('remote');
+  });
+
+  it('rechecks a changed regex but reuses support for header-only edits', async () => {
+    const env = harness(sVal('local'));
+    await import('../background');
+    const save = async (value: string, pattern: string) => {
+      const state = sVal(value);
+      state.groups[0].filters = [flt(pattern)];
+      await expect(env.sendMessage({ type: 'M_HEADER_SAVE_STATE', state })).resolves.toMatchObject({
+        ok: true,
+      });
+    };
+    await save('before', '^https://one/');
+    await save('after', '^https://one/');
+    expect(env.isRegexSupported).toHaveBeenCalledOnce();
+    expect(env.dyn.rules[0].action.requestHeaders?.[0].value).toBe('after');
+    await save('after', '^https://two/');
+    expect(env.isRegexSupported).toHaveBeenCalledTimes(2);
   });
 
   it('defers draft promotion while editors are open and promotes on last disconnect or when zero ports exist', async () => {

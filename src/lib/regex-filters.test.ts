@@ -10,6 +10,26 @@ import {
 import { flt, mkGroup, mkState, rdr } from './test-helpers';
 
 describe('regex-filters', () => {
+  it('checks a fitting union once and never emits an unchecked partial union', async () => {
+    const patterns = Array.from({ length: 150 }, (_, i) => '^https://test/' + i);
+    const accepted = new Set<string>();
+    let limit = 150;
+    const check = vi.fn<RegexSupportChecker>(async ({ regex }) => {
+      const isSupported = regex.split('|').length <= limit;
+      if (isSupported) accepted.add(regex);
+      return { isSupported };
+    });
+    expect(await resolveRegexFilterChunks(patterns, check)).toEqual([
+      combineRegexPatterns(patterns),
+    ]);
+    expect(check).toHaveBeenCalledOnce();
+    limit = 11;
+    const chunks = await resolveRegexFilterChunks(patterns, check);
+    expect(chunks.every((chunk) => accepted.has('(?i)' + chunk))).toBe(true);
+    expect(chunks.join('|')).toBe(combineRegexPatterns(patterns));
+    expect(chunks).toHaveLength(14);
+  });
+
   it('checks legacy caret-prefixed redirect sources with the same mode as compilation', async () => {
     const check = vi
       .fn<RegexSupportChecker>()

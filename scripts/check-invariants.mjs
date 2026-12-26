@@ -14,6 +14,8 @@ const walk = (dir, ext) =>
     .map((e) => join(e.parentPath ?? e.path, e.name));
 
 const pkg = readJson('package.json');
+const tsconfig = readJson('tsconfig.json');
+const svelteTsconfig = readJson('tsconfig.svelte.json');
 const manifest = readJson('public/manifest.json');
 const rpManifest = readJson('.release-please-manifest.json');
 const viteConfig = readText('vite.config.ts');
@@ -24,6 +26,7 @@ const gitignore = new Set(
 );
 const allDeps = { ...pkg.dependencies, ...pkg.devDependencies };
 const background = readText('src/background.ts');
+const compiler = readText('src/lib/dnr.ts');
 const editorSession = readText('src/components/mod-header/editor-session.svelte.ts');
 const indexCss = readText('src/index.css');
 
@@ -31,16 +34,26 @@ const checks = [
   [(pkg.packageManager ?? '').startsWith('bun@'), 'package.json must pin packageManager to bun@*'],
   [Boolean(pkg.engines?.bun), 'package.json must declare engines.bun'],
   [
-    /^~?6\.0\./.test(pkg.devDependencies?.typescript ?? ''),
-    'devDependencies.typescript must stay on ~6.0.x for svelte-check compiler API compatibility',
+    /^\^?7\.[1-9]/.test(pkg.devDependencies?.typescript ?? ''),
+    'devDependencies.typescript must track TypeScript 7.1+ for svelte-check contentMappers support',
   ],
   [
-    /^npm:typescript@\^?7\./.test(pkg.devDependencies?.['@typescript/native'] ?? ''),
-    'devDependencies["@typescript/native"] must track npm:typescript@^7.x',
+    Boolean(pkg.devDependencies?.['@sveltejs/ts-content-mapper']),
+    'devDependencies must include @sveltejs/ts-content-mapper for TypeScript 7.1 Svelte checking',
   ],
   [
-    pkg.scripts?.check?.includes('svelte-check --tsconfig ./tsconfig.json --tsgo'),
-    'package.json scripts.check must run svelte-check --tsconfig ./tsconfig.json --tsgo',
+    !tsconfig.contentMappers,
+    'tsconfig.json must not declare contentMappers (oxlint typeAware does not pass --runExternalCode)',
+  ],
+  [
+    svelteTsconfig.extends === './tsconfig.json' &&
+      Array.isArray(svelteTsconfig.contentMappers) &&
+      svelteTsconfig.contentMappers.some((m) => m.package === '@sveltejs/ts-content-mapper'),
+    'tsconfig.svelte.json must extend ./tsconfig.json and register @sveltejs/ts-content-mapper',
+  ],
+  [
+    pkg.scripts?.check?.includes('svelte-check --tsconfig ./tsconfig.svelte.json'),
+    'package.json scripts.check must run svelte-check --tsconfig ./tsconfig.svelte.json',
   ],
   [viteConfig.includes('typeAware: true'), 'vite.config.ts must keep lint.options.typeAware: true'],
   [
@@ -61,13 +74,15 @@ const checks = [
     'public/manifest.json popup/options paths must match popup.html and options.html',
   ],
   [
-    background.includes('validateChromeRegexes') &&
-      background.includes('resolveRegexFiltersByGroup'),
-    'src/background.ts must validate and chunk DNR regex filters via regex-filters.ts',
+    compiler.includes('validateChromeRegexes(state,') &&
+      compiler.includes('resolveRegexFiltersByGroup(state,') &&
+      compiler.includes('resolveAppendRegexes(state,'),
+    'The DNR compiler must validate and chunk Chrome regex filters, including append rules',
   ],
   [
-    editorSession.includes('resolveRegexFiltersByGroup'),
-    'src/components/mod-header/editor-session.svelte.ts must resolve chunked DNR regex filters consistently with background.ts',
+    background.includes('resolveContext: resolveRuleContext') &&
+      editorSession.includes('await resolveRuleContext(state)'),
+    'Preview and background must use the same checked DNR compilation context',
   ],
   [
     indexCss.includes("@import 'tailwindcss' source('../src');"),
@@ -83,8 +98,8 @@ const checks = [
     'src/index.css must not use transition: all / transition-all',
   ],
   [
-    readText('src/components/ui/Select.svelte').includes('<Select.Group'),
-    'src/components/ui/Select.svelte must wrap Select.Item in Select.Group',
+    /<select\b[^]*?aria-label=[^]*?<option\b/.test(readText('src/components/ui/Select.svelte')),
+    'Select.svelte must render a labeled native select with options',
   ],
 ];
 for (const [cond, msg] of checks) check(cond, msg);
@@ -101,6 +116,7 @@ for (const dep of ['lucide-svelte', 'tailwind-variants', 'tailwind-merge']) {
 const rawPalette =
   /\b(?:bg|text|border)-(?:red|blue|green|emerald|gray|slate|zinc|yellow|amber|purple|pink|indigo)-[0-9]{2,3}\b/;
 const pairs = [
+  ['<Select.Item', '<Select.Group', 'Select.Item must sit inside Select.Group'],
   ['<Dialog.Content', '<Dialog.Title', 'Dialog.Content requires Dialog.Title for a11y'],
   [
     '<DropdownMenu.Content',

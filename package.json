@@ -11,26 +11,26 @@
     "icons": "bun scripts/generate-icons.mjs",
     "build": "vp build",
     "pack": "node scripts/pack-extension.mjs",
-    "check": "vp check && svelte-check --tsconfig ./tsconfig.json --tsgo && node scripts/check-invariants.mjs",
+    "check": "vp check && svelte-check --tsconfig ./tsconfig.svelte.json && node scripts/check-invariants.mjs",
     "test": "vp test --run"
   },
   "dependencies": {
-    "bits-ui": "^2.24.0",
-    "clsx": "^2.1.1",
-    "svelte": "^5.60.2"
+    "dequal": "2.0.3",
+    "svelte": "^5.63.0"
   },
   "devDependencies": {
-    "@lucide/svelte": "^1.89.0",
-    "@sveltejs/vite-plugin-svelte": "^7.3.3",
+    "@iconify-json/lucide": "^1.2.169",
+    "@iconify/tailwind4": "^1.2.3",
+    "@sveltejs/ts-content-mapper": "^0.2.2",
+    "@sveltejs/vite-plugin-svelte": "^7.4.0",
     "@tailwindcss/vite": "^4.3.5",
     "@types/chrome": "^0.3.10",
     "@types/node": "^26.6.12",
-    "@typescript/native": "npm:typescript@^7.0.2",
-    "@voidzero-dev/vite-plus-core": "^8.4.2000",
-    "svelte-check": "^4.7.9",
+    "@voidzero-dev/vite-plus-core": "^8.4.4001",
+    "svelte-check": "^4.8.2",
     "tailwindcss": "^4.3.5",
-    "typescript": "~6.0.3",
-    "vite-plus": "^1.10.0",
+    "typescript": "^7.1.2",
+    "vite-plus": "^1.11.1",
     "vitest": "5.1.2"
   },
   "engines": {
