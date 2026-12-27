@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.5.5](https://github.com/hhshii/m-header/compare/v0.5.4...v0.5.5) (2026-12-26)
+
+
+### Bug Fixes
+
+* make regex rules match reliably and stop saving on every keystroke ([9ff61da](https://github.com/hhshii/m-header/commit/9ff61da09804b29f5370a4c817872ceacf702ff5))
+
+
+### Performance Improvements
+
+* halve source codebase, accelerate sync/editor/DNR paths, and fix edge-case bugs ([a1f3e1e](https://github.com/hhshii/m-header/commit/a1f3e1e662ba0184c1b272e7f33a8bf7d3cdc909))
+
 ## [0.5.4](https://github.com/hhshii/m-header/compare/v0.5.3...v0.5.4) (2026-12-12)
 
 
