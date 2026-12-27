@@ -66,6 +66,10 @@ const checks = [
   ],
   [manifest.manifest_version === 3, 'public/manifest.json must be Manifest V3'],
   [
+    !(manifest.permissions ?? []).includes('tabs'),
+    'public/manifest.json must not request the redundant tabs permission alongside host_permissions',
+  ],
+  [
     manifest.background?.service_worker === 'assets/background.js',
     'public/manifest.json service_worker must be assets/background.js',
   ],
