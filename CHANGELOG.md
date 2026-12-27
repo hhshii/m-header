@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.6](https://github.com/hhshii/m-header/compare/v0.5.5...v0.5.6) (2026-12-27)
+
+
+### Bug Fixes
+
+* remove redundant tabs permission from manifest ([adad3cb](https://github.com/hhshii/m-header/commit/adad3cbd8a80ece9f63a50655b6566dab52541cd))
+
 ## [0.5.5](https://github.com/hhshii/m-header/compare/v0.5.4...v0.5.5) (2026-12-26)
 
 
